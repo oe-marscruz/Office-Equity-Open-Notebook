@@ -15,6 +15,9 @@ func ApplyProcessContainmentPreStart(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setsid = true
 }
 
-// ApplyProcessContainmentPostStart is a no-op on Unix platforms.
-func ApplyProcessContainmentPostStart(cmd *exec.Cmd) {
+// ApplyProcessContainmentPostStart is a no-op on Unix platforms: children were
+// placed in their own session before the exec, which the parent's process-tree
+// kill already reaches.
+func ApplyProcessContainmentPostStart(cmd *exec.Cmd) error {
+	return nil
 }

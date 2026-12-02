@@ -1,163 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace OfficeEquityOpenNotebook
 {
-    /// <summary>
-    /// Where a resolved database password came from.
-    ///
-    /// These are the stable string identifiers of the cross-host contract; the
-    /// names are asserted against <c>tests/contracts/credentials-cases.json</c>
-    /// in every host's test suite.
-    /// </summary>
-    public enum CredentialSource
-    {
-        /// <summary>
-        /// The install predates per-install credentials: a datastore exists and
-        /// no secrets file does. No password is available until a migration
-        /// runs, so callers have to handle this case explicitly.
-        /// </summary>
-        LegacyUnmigrated,
-
-        /// <summary>The password was read back from an existing secret store.</summary>
-        Stored,
-
-        /// <summary>The password was generated on this run.</summary>
-        Generated,
-
-        /// <summary>
-        /// The password was provisioned by rotating a legacy datastore to a
-        /// per-install credential.
-        ///
-        /// This describes the migration that produced the password, not the
-        /// state of a later launch: once the password is persisted, subsequent
-        /// resolutions report <see cref="Stored"/>.
-        /// </summary>
-        Migrated,
-    }
-
-    /// <summary>
-    /// The stable <see cref="CredentialSource"/> identifiers.
-    /// </summary>
-    public static class CredentialSources
-    {
-        public const string LegacyUnmigrated = "legacy-unmigrated";
-        public const string Stored = "stored";
-        public const string Generated = "generated";
-        public const string Migrated = "migrated";
-
-        /// <summary>Renders a source as its cross-host identifier.</summary>
-        public static string ToIdentifier(CredentialSource source)
-        {
-            return source switch
-            {
-                CredentialSource.LegacyUnmigrated => LegacyUnmigrated,
-                CredentialSource.Stored => Stored,
-                CredentialSource.Generated => Generated,
-                CredentialSource.Migrated => Migrated,
-                _ => throw new ArgumentOutOfRangeException(nameof(source)),
-            };
-        }
-    }
-
-    /// <summary>
-    /// The stable error codes a <see cref="CredentialException"/> can carry.
-    ///
-    /// Launchers render host-appropriate guidance from the code rather than
-    /// matching on message text, which keeps the wording free to change.
-    /// </summary>
-    public static class CredentialErrorCodes
-    {
-        public const string InvalidSecretsFile = "invalid-secrets-file";
-        public const string InvalidSecretValue = "invalid-secret-value";
-        public const string PermissionsTooOpen = "permissions-too-open";
-        public const string DatastoreUnreadable = "datastore-unreadable";
-
-        /// <summary>
-        /// A legacy datastore rejected the historical probe password, so an
-        /// operator has to supply its current password. The datastore is left
-        /// untouched: it is the only place that password still exists.
-        /// </summary>
-        public const string MigrationRejected = "migration-rejected";
-    }
-
-    /// <summary>
-    /// Thrown when the credential store cannot be used safely.
-    /// </summary>
-    public sealed class CredentialException : Exception
-    {
-        public CredentialException(string message, string code, string? path = null)
-            : base(message)
-        {
-            Code = code;
-            Path = path;
-        }
-
-        /// <summary>One of the <see cref="CredentialErrorCodes"/> identifiers.</summary>
-        public string Code { get; }
-
-        /// <summary>The file or directory the failure concerns, when known.</summary>
-        public string? Path { get; }
-    }
-
-    /// <summary>
-    /// The SurrealDB credentials to start the database with.
-    /// </summary>
-    public sealed class DatabaseCredentials
-    {
-        /// <summary>The SurrealDB user name.</summary>
-        public string User { get; set; } = string.Empty;
-
-        /// <summary>
-        /// The SurrealDB password, or null when the install is
-        /// <see cref="CredentialSource.LegacyUnmigrated"/> and no password can
-        /// be obtained without a migration.
-        /// </summary>
-        public string? Password { get; set; }
-
-        /// <summary>True when the install needs an explicit credential migration.</summary>
-        public bool MigrationRequired { get; set; }
-
-        /// <summary>Where the password came from.</summary>
-        public CredentialSource Source { get; set; }
-
-        /// <summary>The source as its cross-host identifier.</summary>
-        public string SourceIdentifier => CredentialSources.ToIdentifier(Source);
-    }
-
-    /// <summary>
-    /// The environment variables that carry database credentials to the
-    /// SurrealDB server and the Python backend.
-    /// </summary>
-    public sealed class CredentialEnvironment
-    {
-        /// <summary>SURREAL_USER, read by both SurrealDB and the upstream backend.</summary>
-        public string SurrealUser { get; set; } = string.Empty;
-
-        /// <summary>SURREAL_PASSWORD, read by the upstream backend.</summary>
-        public string SurrealPassword { get; set; } = string.Empty;
-
-        /// <summary>SURREAL_PASS, read by the SurrealDB CLI.</summary>
-        public string SurrealPass { get; set; } = string.Empty;
-
-        /// <summary>Renders the environment as name/value pairs.</summary>
-        public Dictionary<string, string> AsPairs()
-        {
-            return new Dictionary<string, string>
-            {
-                ["SURREAL_USER"] = SurrealUser,
-                ["SURREAL_PASSWORD"] = SurrealPassword,
-                ["SURREAL_PASS"] = SurrealPass,
-            };
-        }
-    }
-
     /// <summary>
     /// Shared on-disk secret storage for the C#/WinUI host.
     ///
@@ -208,7 +57,7 @@ namespace OfficeEquityOpenNotebook
     /// * Legacy values without the "obf:" prefix are plaintext and are returned
     ///   unchanged.
     /// </summary>
-    public static class Credentials
+    public static partial class Credentials
     {
         /// <summary>File holding the obfuscated provider-API-key encryption key.</summary>
         public const string KeyFilename = "encryption-key.txt";
@@ -225,571 +74,16 @@ namespace OfficeEquityOpenNotebook
         /// <summary>File name of the SurrealDB datastore, relative to the data dir.</summary>
         public const string DatabaseFilename = "mydatabase.db";
 
-        /// <summary>Marker prefix identifying an obfuscated value in a secret file.</summary>
-        public const string ObfuscationPrefix = "obf:";
-
-        /// <summary>App-specific salt mixed into the obfuscation key derivation.</summary>
-        public const string ObfuscationSalt = "Office-Equity-Open-Notebook";
-
         /// <summary>Length in bytes of the generated encryption key.</summary>
         public const int EncryptionKeyBytes = 32;
 
         /// <summary>Length in bytes of the generated database password.</summary>
         public const int DatabasePasswordBytes = 24;
 
-        /// <summary>
-                /// UTF-8 without a byte-order mark.
-                ///
-                /// The cross-language on-disk contract requires the exact bytes the
-                /// JavaScript, Rust and Go hosts write, and a BOM would make the
-                /// stored value undecodable elsewhere.
-                /// </summary>
-                private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
-                private static readonly JsonSerializerOptions SecretsJsonOptions = new()
-                {
-                    WriteIndented = true,
-                };
-
-        /// <summary>
-        /// Removes a domain qualifier from an account name.
-        ///
-        /// Windows APIs disagree about whether the account name is
-        /// domain-qualified: GetUserNameW reports "cruzmars" while Go's
-        /// user.Current reports "UNIVERSITY\cruzmars". The obfuscation key has
-        /// to be identical across all hosts, so the domain qualifier is removed
-        /// everywhere.
-        /// </summary>
-        public static string StripUserDomain(string? name)
+        private static readonly JsonSerializerOptions SecretsJsonOptions = new()
         {
-            string raw = (name ?? string.Empty).Trim();
-            if (raw.Length == 0)
-            {
-                return string.Empty;
-            }
-            int cut = Math.Max(raw.LastIndexOf('\\'), raw.LastIndexOf('/'));
-            return cut >= 0 ? raw.Substring(cut + 1).Trim() : raw;
-        }
-
-        /// <summary>
-        /// The current OS user name, or an empty string when it cannot be
-        /// determined.
-        ///
-        /// The environment is consulted first because every host can read it,
-        /// whereas the OS account APIs differ in what they return. The order is
-        /// fixed so that all hosts resolve the same value: USERNAME, then USER,
-        /// then the OS account API.
-        /// </summary>
-        public static string CurrentUsername()
-        {
-            foreach (string key in new[] { "USERNAME", "USER" })
-            {
-                string fromEnv = StripUserDomain(Environment.GetEnvironmentVariable(key));
-                if (fromEnv.Length > 0)
-                {
-                    return fromEnv;
-                }
-            }
-            try
-            {
-                string fromApi = StripUserDomain(Environment.UserName);
-                if (fromApi.Length > 0)
-                {
-                    return fromApi;
-                }
-            }
-            catch
-            {
-                // Environment.UserName can fail in restricted sandboxes.
-            }
-            return string.Empty;
-        }
-
-        /// <summary>
-        /// The current machine name, or an empty string when it cannot be
-        /// determined.
-        ///
-        /// The order is fixed so that all hosts resolve the same value:
-        /// COMPUTERNAME, then HOSTNAME, then the OS API.
-        /// </summary>
-        public static string CurrentHostname()
-        {
-            foreach (string key in new[] { "COMPUTERNAME", "HOSTNAME" })
-            {
-                string fromEnv = (Environment.GetEnvironmentVariable(key) ?? string.Empty).Trim();
-                if (fromEnv.Length > 0)
-                {
-                    return fromEnv;
-                }
-            }
-            try
-            {
-                string fromApi = Environment.MachineName.Trim();
-                if (fromApi.Length > 0)
-                {
-                    return fromApi;
-                }
-            }
-            catch
-            {
-                // Environment.MachineName can fail in restricted sandboxes.
-            }
-            return string.Empty;
-        }
-
-        /// <summary>
-        /// Derives the obfuscation key for the current account and machine.
-        /// </summary>
-        public static byte[] DeriveObfuscationKey()
-        {
-            return DeriveObfuscationKeyFrom(CurrentUsername(), CurrentHostname());
-        }
-
-        /// <summary>
-        /// Derives the obfuscation key for an explicit account and machine name.
-        ///
-        /// Exposed so that the cross-language parity tests can check a fixed
-        /// vector instead of depending on the machine the tests happen to run on.
-        /// </summary>
-        public static byte[] DeriveObfuscationKeyFrom(string username, string hostname)
-        {
-            string joined = $"{ObfuscationSalt}|{username}|{hostname}";
-            return SHA256.HashData(Encoding.UTF8.GetBytes(joined));
-        }
-
-        /// <summary>
-        /// Obfuscates data with the machine-bound key.
-        ///
-        /// The transform is symmetric: applying it twice restores the original
-        /// bytes.
-        /// </summary>
-        public static byte[] XorObfuscate(byte[] data, byte[] key)
-        {
-            if (key.Length == 0)
-            {
-                return (byte[])data.Clone();
-            }
-            byte[] output = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++)
-            {
-                output[i] = (byte)(data[i] ^ key[i % key.Length]);
-            }
-            return output;
-        }
-
-        /// <summary>Obfuscates a secret and encodes it for storage.</summary>
-        public static string EncodeSecretWith(string secret, byte[] key)
-        {
-            byte[] obfuscated = XorObfuscate(Encoding.UTF8.GetBytes(secret), key);
-            return ObfuscationPrefix + Convert.ToBase64String(obfuscated);
-        }
-
-        /// <summary>
-        /// Decodes a stored secret value against an explicit key.
-        ///
-        /// Values written before the obfuscated format existed are stored in
-        /// plaintext and are returned unchanged, so existing installs keep
-        /// working.
-        /// </summary>
-        public static string DecodeSecretWith(string stored, byte[] key)
-        {
-            string raw = (stored ?? string.Empty).Trim();
-            if (!raw.StartsWith(ObfuscationPrefix, StringComparison.Ordinal))
-            {
-                return raw;
-            }
-            byte[] obfuscated;
-            try
-            {
-                obfuscated = Convert.FromBase64String(raw.Substring(ObfuscationPrefix.Length));
-            }
-            catch (FormatException)
-            {
-                return raw;
-            }
-            return Encoding.UTF8.GetString(XorObfuscate(obfuscated, key));
-        }
-
-        /// <summary>Obfuscates a secret with the machine-bound key and encodes it.</summary>
-        public static string EncodeSecret(string secret)
-        {
-            return EncodeSecretWith(secret, DeriveObfuscationKey());
-        }
-
-        /// <summary>
-        /// Decodes a stored secret value with the machine-bound key.
-        ///
-        /// Values written before the obfuscated format existed are stored in
-        /// plaintext and are returned unchanged, so existing installs keep
-        /// working.
-        /// </summary>
-        public static string DecodeSecret(string stored)
-        {
-            return DecodeSecretWith(stored, DeriveObfuscationKey());
-        }
-
-        /// <summary>
-        /// Decodes a stored secret value with validation.
-        ///
-        /// Mirrors the Rust <c>decode_checked</c> and the JavaScript
-        /// <c>decodeSecretChecked</c>: a value carrying the obfuscation prefix
-        /// must be strict base64, must decode to valid UTF-8, and must be a
-        /// non-empty string free of control characters. Anything else is
-        /// reported rather than passed on, because a mangled password produces
-        /// an unactionable connection failure much later in startup.
-        /// </summary>
-        /// <exception cref="CredentialException">
-        /// The stored value cannot be decoded into a usable secret.
-        /// </exception>
-        public static string DecodeSecretChecked(string stored)
-        {
-            string raw = (stored ?? string.Empty).Trim();
-            string decoded;
-            if (raw.StartsWith(ObfuscationPrefix, StringComparison.Ordinal))
-            {
-                string payload = raw.Substring(ObfuscationPrefix.Length);
-                if (!IsStrictBase64(payload, out byte[] bytes))
-                {
-                    throw new CredentialException("Invalid encoded credential", CredentialErrorCodes.InvalidSecretValue);
-                }
-                bytes = XorObfuscate(bytes, DeriveObfuscationKey());
-                if (!TryDecodeUtf8Strict(bytes, out decoded))
-                {
-                    throw new CredentialException("Invalid credential encoding", CredentialErrorCodes.InvalidSecretValue);
-                }
-            }
-            else
-            {
-                decoded = raw;
-            }
-            if (!IsUsableSecretValue(decoded))
-            {
-                throw new CredentialException("Invalid credential value", CredentialErrorCodes.InvalidSecretValue);
-            }
-            return decoded;
-        }
-
-        /// <summary>
-        /// True when <paramref name="value"/> is a non-empty string without
-        /// control characters.
-        ///
-        /// A control character cannot survive a process environment or a CLI
-        /// argument, so such a value can never be a working password.
-        /// </summary>
-        public static bool IsUsableSecretValue(string? value)
-        {
-            if (string.IsNullOrEmpty(value))
-            {
-                return false;
-            }
-            foreach (char c in value)
-            {
-                if (c < 0x20 || (c >= 0x7f && c <= 0x9f))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// True when <paramref name="value"/> is base64 that round-trips
-        /// unchanged.
-        ///
-        /// <see cref="Convert.FromBase64String(string)"/> throws on invalid
-        /// input, but it tolerates several non-canonical encodings, so the
-        /// round-trip comparison is what makes the check strict. A corrupted
-        /// payload would otherwise decode to a plausible-looking wrong secret.
-        /// </summary>
-        private static bool IsStrictBase64(string value, out byte[] bytes)
-        {
-            bytes = Array.Empty<byte>();
-            if (value.Length == 0)
-            {
-                return false;
-            }
-            foreach (char c in value.TrimEnd('='))
-            {
-                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == '+' || c == '/';
-                if (!ok)
-                {
-                    return false;
-                }
-            }
-            if (value.Length % 4 != 0)
-            {
-                return false;
-            }
-            try
-            {
-                bytes = Convert.FromBase64String(value);
-            }
-            catch (FormatException)
-            {
-                return false;
-            }
-            return Convert.ToBase64String(bytes) == value;
-        }
-
-        /// <summary>
-        /// Decodes UTF-8 without substituting replacement characters.
-        ///
-        /// <see cref="Encoding.UTF8"/> replaces invalid sequences with U+FFFD
-        /// unless it is told to throw, so a corrupted payload would otherwise
-        /// look like a valid secret that merely contains odd glyphs.
-        /// </summary>
-        private static bool TryDecodeUtf8Strict(byte[] bytes, out string decoded)
-        {
-            try
-            {
-                decoded = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
-                return true;
-            }
-            catch (DecoderFallbackException)
-            {
-                decoded = string.Empty;
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Reports whether an <c>icacls</c> listing proves the file is readable
-        /// by exactly one non-inherited entry.
-        ///
-        /// An inherited entry means the parent directory's accounts keep their
-        /// access, which is exactly what the restriction exists to remove, and
-        /// no entry at all means the ACL could not be read.
-        /// </summary>
-        public static bool IsRestrictedAclListing(string? output)
-        {
-            if (output == null)
-            {
-                return false;
-            }
-            var aceLines = new List<string>();
-            foreach (string rawLine in output.Split('\n'))
-            {
-                string line = rawLine.Trim();
-                if (line.Length == 0
-                    || line.StartsWith("Successfully processed", StringComparison.Ordinal)
-                    || line.StartsWith("Failed processing", StringComparison.Ordinal)
-                    || line.StartsWith("The trust relationship", StringComparison.Ordinal)
-                    // A mandatory integrity label is not a DACL entry; it
-                    // appears when the process is elevated.
-                    || line.StartsWith("Mandatory Label", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                aceLines.Add(line);
-            }
-            // `icacls` lists one ACE per line, so a restricted file has exactly one.
-            if (aceLines.Count != 1)
-            {
-                return false;
-            }
-            string ace = aceLines[0];
-            if (ace.Contains("(I)", StringComparison.Ordinal))
-            {
-                return false;
-            }
-            return ace.EndsWith("(F)", StringComparison.Ordinal);
-        }
-
-        /// <summary>
-        /// Reports whether a POSIX mode is owner-only.
-        ///
-        /// Only the group and other bits are considered, exactly as the Rust
-        /// <c>is_restricted_posix_mode</c> and the JavaScript
-        /// <c>isRestrictedPosixMode</c> do, so the three hosts agree on every
-        /// value the fixture carries.
-        /// </summary>
-        public static bool IsRestrictedPosixMode(int mode)
-        {
-            return (mode & 0x3F) == 0;
-        }
-
-        /// <summary>
-        /// Restricts a file to the current OS user and proves that it took
-        /// effect.
-        ///
-        /// Unlike a best-effort <c>chmod</c>, this re-reads the resulting ACL
-        /// and fails when the file is still readable by another principal. The
-        /// two files this protects hold the key that decrypts every stored
-        /// provider API key and the database password, so "we tried" is not an
-        /// acceptable answer.
-        /// </summary>
-        /// <exception cref="CredentialException">
-        /// The file could not be proven owner-only afterwards.
-        /// </exception>
-        public static void RestrictToCurrentUser(string file)
-        {
-            bool applied;
-            if (OperatingSystem.IsWindows())
-            {
-                string user = (Environment.GetEnvironmentVariable("USERNAME") ?? string.Empty).Trim();
-                applied = user.Length > 0 && TryGrantExclusiveAccess(file, user);
-            }
-            else
-            {
-                try
-                {
-                    File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                    applied = true;
-                }
-                catch
-                {
-                    applied = false;
-                }
-            }
-            if (!applied || !CheckRestrictedToCurrentUser(file))
-            {
-                throw new CredentialException(
-                    $"Could not restrict {Path.GetFileName(file)} to the current user",
-                    CredentialErrorCodes.PermissionsTooOpen,
-                    file);
-            }
-        }
-
-        private static bool TryGrantExclusiveAccess(string file, string user)
-        {
-            try
-            {
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = "icacls",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                startInfo.ArgumentList.Add(file);
-                startInfo.ArgumentList.Add("/inheritance:r");
-                startInfo.ArgumentList.Add("/grant:r");
-                startInfo.ArgumentList.Add($"{user}:F");
-                using var process = Process.Start(startInfo);
-                if (process == null)
-                {
-                    return false;
-                }
-                process.WaitForExit();
-                return process.ExitCode == 0;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Reports whether <paramref name="file"/> is currently readable only
-        /// by the current OS user.
-        ///
-        /// This is the enforced check: writers call it after restricting, and
-        /// readers call it before trusting an existing file, so a secrets file
-        /// left world readable by a previous release or by a manual copy is
-        /// caught on next start.
-        /// </summary>
-        public static bool CheckRestrictedToCurrentUser(string file)
-        {
-            try
-            {
-                if (OperatingSystem.IsWindows())
-                {
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = "icacls",
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                    };
-                    startInfo.ArgumentList.Add(file);
-                    using var process = Process.Start(startInfo);
-                    if (process == null)
-                    {
-                        return false;
-                    }
-                    string output = process.StandardOutput.ReadToEnd();
-                    process.WaitForExit();
-                    if (process.ExitCode != 0)
-                    {
-                        return false;
-                    }
-                    return IsRestrictedAclListing(output);
-                }
-                int mode = (int)File.GetUnixFileMode(file);
-                return IsRestrictedPosixMode(mode);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Writes contents to a file and enforces the owner-only restriction.
-        /// </summary>
-        /// <exception cref="CredentialException">
-        /// The file could not be proven owner-only afterwards.
-        /// </exception>
-        private static void WriteSecretFile(string file, string contents)
-        {
-            string? directory = Path.GetDirectoryName(file);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-            File.WriteAllText(file, contents, Utf8NoBom);
-            RestrictToCurrentUser(file);
-        }
-
-        /// <summary>
-        /// Reads a secrets file, enforcing that it is owner-only.
-        ///
-        /// The permission check happens before the contents are used so a
-        /// secret that another account may already have read is never treated
-        /// as trustworthy.
-        /// </summary>
-        /// <returns>The contents, or null when the file is absent.</returns>
-        private static string? ReadProtectedSecretFile(string file)
-        {
-            string contents;
-            try
-            {
-                contents = File.ReadAllText(file, Utf8NoBom);
-            }
-            catch (FileNotFoundException)
-            {
-                return null;
-            }
-            catch (DirectoryNotFoundException)
-            {
-                return null;
-            }
-            catch (IOException)
-            {
-                throw new CredentialException(
-                    "Could not read credential file",
-                    CredentialErrorCodes.InvalidSecretsFile,
-                    file);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                throw new CredentialException(
-                    "Could not read credential file",
-                    CredentialErrorCodes.InvalidSecretsFile,
-                    file);
-            }
-            if (!CheckRestrictedToCurrentUser(file))
-            {
-                throw new CredentialException(
-                    $"{Path.GetFileName(file)} is readable by accounts other than the current user",
-                    CredentialErrorCodes.PermissionsTooOpen,
-                    file);
-            }
-            return contents;
-        }
+            WriteIndented = true,
+        };
 
         /// <summary>
         /// True when dataDir already holds a SurrealDB datastore from an
@@ -818,43 +112,30 @@ namespace OfficeEquityOpenNotebook
             {
                 throw new CredentialException("Could not inspect datastore", CredentialErrorCodes.DatastoreUnreadable, dbDir);
             }
-            if (Directory.Exists(file))
+            string inspectedPath = file;
+            try
             {
-                try
+                if (Directory.Exists(file))
                 {
                     return Directory.EnumerateFileSystemEntries(file).Any();
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                {
-                    throw new CredentialException("Could not inspect datastore", CredentialErrorCodes.DatastoreUnreadable, file);
-                }
-            }
-            if (File.Exists(file))
-            {
-                try
+                if (File.Exists(file))
                 {
                     return new FileInfo(file).Length > 0;
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                {
-                    throw new CredentialException("Could not inspect datastore", CredentialErrorCodes.DatastoreUnreadable, file);
-                }
-            }
-            // The file is absent. The directory itself still has to be
-            // inspectable: a directory that exists but cannot be listed hides a
-            // legacy datastore just as effectively as an unreadable file does.
-            if (Directory.Exists(dbDir))
-            {
-                try
+
+                // A missing database is only conclusive if its parent can be inspected.
+                inspectedPath = dbDir;
+                if (Directory.Exists(dbDir))
                 {
                     Directory.EnumerateFileSystemEntries(dbDir).Any();
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                {
-                    throw new CredentialException("Could not inspect datastore", CredentialErrorCodes.DatastoreUnreadable, dbDir);
-                }
+                return false;
             }
-            return false;
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new CredentialException("Could not inspect datastore", CredentialErrorCodes.DatastoreUnreadable, inspectedPath);
+            }
         }
 
         /// <summary>
@@ -1007,7 +288,7 @@ namespace OfficeEquityOpenNotebook
             if (contents != null)
             {
                 string existing = DecodeSecretChecked(contents);
-                if (existing.Length != EncryptionKeyBytes * 2 || !IsLowerHex(existing))
+                if (existing.Length != EncryptionKeyBytes * 2 || !IsHex(existing))
                 {
                     throw new CredentialException(
                         "Invalid encryption key",
@@ -1028,11 +309,16 @@ namespace OfficeEquityOpenNotebook
             return key;
         }
 
-        private static bool IsLowerHex(string value)
+        /// <summary>
+        /// True for the encryption-key alphabet. Uppercase digits are accepted
+        /// so a legacy key file written by any host stays usable, exactly as
+        /// the JavaScript, Rust and Go hosts accept it.
+        /// </summary>
+        private static bool IsHex(string value)
         {
             foreach (char c in value)
             {
-                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
                 if (!ok)
                 {
                     return false;
@@ -1066,7 +352,8 @@ namespace OfficeEquityOpenNotebook
             {
                 throw new ArgumentNullException(nameof(credentials));
             }
-            if (!IsUsableSecretValue(credentials.Password))
+            string? password = credentials.Password;
+            if (!IsUsableSecretValue(password))
             {
                 throw new CredentialException(
                     "No database password available; credential migration is required",
@@ -1076,8 +363,8 @@ namespace OfficeEquityOpenNotebook
             return new CredentialEnvironment
             {
                 SurrealUser = user,
-                SurrealPassword = credentials.Password!,
-                SurrealPass = credentials.Password!,
+                SurrealPassword = password,
+                SurrealPass = password,
             };
         }
     }

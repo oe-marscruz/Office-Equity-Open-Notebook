@@ -28,7 +28,7 @@ function main() {
     process.exit(1);
   }
 
-  const outputDir = path.resolve(__dirname, '../.artifacts/reports/l6');
+  const outputDir = process.argv[2] || path.resolve(__dirname, '../.artifacts/reports/l6');
   if (!fs.existsSync(outputDir)) {
     fs.mkdirSync(outputDir, { recursive: true });
   }

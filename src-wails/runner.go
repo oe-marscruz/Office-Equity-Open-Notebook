@@ -21,14 +21,13 @@ type ServiceConfig struct {
 	Cwd           string            `json:"cwd"`
 	Env           map[string]string `json:"env"`
 	ReadinessPort int               `json:"readinessPort"`
-	Critical      bool              `json:"critical"`
 	TimeoutSec    int               `json:"timeoutSec"`
 }
 
 // RunningService tracks an active process instance.
 type RunningService struct {
-	Config ServiceConfig
-	Cmd    *exec.Cmd
+	Name string
+	Cmd  *exec.Cmd
 }
 
 // ServiceManager handles lifecycle and supervision of background services.
@@ -60,7 +59,7 @@ func ResolveRuntimePath() string {
 
 	prodPath := filepath.Join(execDir, "resources", "runtime")
 	if _, err := os.Stat(prodPath); err == nil {
-		return prodPath;
+		return prodPath
 	}
 
 	return filepath.Join(".", "resources", "runtime")
@@ -114,7 +113,7 @@ func (sm *ServiceManager) StartServices() error {
 	defer sm.mu.Unlock()
 
 	backendPath := filepath.Join(sm.RuntimePath, "backend")
-	surrealDbFile := filepath.Join(sm.DataDir, "surrealdb", "mydatabase.db")
+	surrealDbFile := filepath.Join(sm.DataDir, DatabaseDirname, DatabaseFilename)
 	_ = os.MkdirAll(filepath.Dir(surrealDbFile), 0755)
 	_ = os.MkdirAll(sm.LogDir, 0755)
 
@@ -134,58 +133,7 @@ func (sm *ServiceManager) StartServices() error {
 		return err
 	}
 
-	backendEnv := map[string]string{
-		"OPEN_NOTEBOOK_ENCRYPTION_KEY": encryptionKey,
-		"SURREAL_URL":                  "ws://127.0.0.1:8000/rpc",
-		"SURREAL_NAMESPACE":            "open_notebook",
-		"SURREAL_DATABASE":             "open_notebook",
-	}
-	for _, pair := range credentialEnv.AsPairs() {
-		backendEnv[pair[0]] = pair[1]
-	}
-
-	configs := []ServiceConfig{
-		{
-			Name:          "surrealdb",
-			Executable:    filepath.Join(sm.RuntimePath, "surreal", "surreal.exe"),
-			Args:          []string{"start", "--log", "info", "--bind", "127.0.0.1:8000", fmt.Sprintf("rocksdb:%s", surrealDbFile)},
-			Cwd:           sm.RuntimePath,
-			Env:           backendEnv,
-			ReadinessPort: 8000,
-			Critical:      true,
-			TimeoutSec:    60,
-		},
-		{
-			Name:          "api",
-			Executable:    filepath.Join(sm.RuntimePath, "python", "python.exe"),
-			Args:          []string{"-m", "uvicorn", "api.main:app", "--host", "127.0.0.1", "--port", "5055"},
-			Cwd:           backendPath,
-			Env:           backendEnv,
-			ReadinessPort: 5055,
-			Critical:      true,
-			TimeoutSec:    120,
-		},
-		{
-			Name:          "worker",
-			Executable:    filepath.Join(sm.RuntimePath, "python", "python.exe"),
-			Args:          []string{"-m", "surreal_commands.cli.worker", "--import-modules", "commands", "--max-tasks", "2"},
-			Cwd:           backendPath,
-			Env:           backendEnv,
-			ReadinessPort: 0, // Process liveness
-			Critical:      true,
-			TimeoutSec:    30,
-		},
-		{
-			Name:          "frontend",
-			Executable:    filepath.Join(sm.RuntimePath, "node", "node.exe"),
-			Args:          []string{"server.js"},
-			Cwd:           filepath.Join(sm.RuntimePath, "frontend"),
-			Env:           map[string]string{"PORT": "8502", "HOSTNAME": "127.0.0.1", "INTERNAL_API_URL": "http://127.0.0.1:5055"},
-			ReadinessPort: 8502,
-			Critical:      true,
-			TimeoutSec:    120,
-		},
-	}
+	configs := buildServiceConfigs(sm.RuntimePath, backendPath, surrealDbFile, credentialEnv, encryptionKey)
 
 	for _, cfg := range configs {
 		svc, err := sm.spawnService(cfg)
@@ -202,6 +150,83 @@ func (sm *ServiceManager) StartServices() error {
 	}
 
 	return nil
+}
+
+// buildServiceConfigs renders the supervised service definitions. SurrealDB
+// receives only the database credentials: the provider-API-key encryption key
+// and the backend's Surreal connection settings are none of its business, and
+// handing them over would publish them to every process able to read the
+// database server's environment.
+func buildServiceConfigs(runtimePath, backendPath, surrealDbFile string, credentialEnv CredentialEnvironment, encryptionKey string) []ServiceConfig {
+	dbEnv := map[string]string{}
+	for _, pair := range credentialEnv.AsPairs() {
+		dbEnv[pair[0]] = pair[1]
+	}
+
+	backendEnv := map[string]string{
+		"OPEN_NOTEBOOK_ENCRYPTION_KEY": encryptionKey,
+		"SURREAL_URL":                  "ws://127.0.0.1:8000/rpc",
+		"SURREAL_NAMESPACE":            "open_notebook",
+		"SURREAL_DATABASE":             "open_notebook",
+	}
+	for _, pair := range credentialEnv.AsPairs() {
+		backendEnv[pair[0]] = pair[1]
+	}
+
+	return []ServiceConfig{
+		{
+			Name:          "surrealdb",
+			Executable:    filepath.Join(runtimePath, "surreal", "surreal.exe"),
+			Args:          []string{"start", "--log", "info", "--bind", "127.0.0.1:8000", fmt.Sprintf("rocksdb:%s", surrealDbFile)},
+			Cwd:           runtimePath,
+			Env:           dbEnv,
+			ReadinessPort: 8000,
+			TimeoutSec:    60,
+		},
+		{
+			Name:          "api",
+			Executable:    filepath.Join(runtimePath, "python", "python.exe"),
+			Args:          []string{"-m", "uvicorn", "api.main:app", "--host", "127.0.0.1", "--port", "5055"},
+			Cwd:           backendPath,
+			Env:           backendEnv,
+			ReadinessPort: 5055,
+			TimeoutSec:    120,
+		},
+		{
+			Name:          "worker",
+			Executable:    filepath.Join(runtimePath, "python", "python.exe"),
+			Args:          []string{"-m", "surreal_commands.cli.worker", "--import-modules", "commands", "--max-tasks", "2"},
+			Cwd:           backendPath,
+			Env:           backendEnv,
+			ReadinessPort: 0, // Process liveness
+			TimeoutSec:    30,
+		},
+		{
+			Name:          "frontend",
+			Executable:    filepath.Join(runtimePath, "node", "node.exe"),
+			Args:          []string{"server.js"},
+			Cwd:           filepath.Join(runtimePath, "frontend"),
+			Env:           map[string]string{"PORT": "8502", "HOSTNAME": "127.0.0.1", "INTERNAL_API_URL": "http://127.0.0.1:5055"},
+			ReadinessPort: 8502,
+			TimeoutSec:    120,
+		},
+	}
+}
+
+// ValidateStartupConfig reports whether the fields needed to launch the
+// supervised services are present, failing fast on any empty one.
+func ValidateStartupConfig(runtimePath, dataDir, encryptionKey string) bool {
+	return runtimePath != "" && dataDir != "" && encryptionKey != ""
+}
+
+// IsUnexpectedServiceExit classifies a supervised child's exit. An
+// intentionally killed service is expected whatever code or signal it reports;
+// any other non-zero exit is a crash the supervisor must report.
+func IsUnexpectedServiceExit(exitCode int, killedIntentional bool) bool {
+	if killedIntentional {
+		return false
+	}
+	return exitCode != 0
 }
 
 func (sm *ServiceManager) spawnService(cfg ServiceConfig) (*RunningService, error) {
@@ -231,23 +256,37 @@ func (sm *ServiceManager) spawnService(cfg ServiceConfig) (*RunningService, erro
 		return nil, err
 	}
 
-	// Attach to OS Job Object after start
-	ApplyProcessContainmentPostStart(cmd)
+	// Attach to OS Job Object after start. A child that cannot be contained
+	// would outlive the app and keep its port bound, so the failure is fatal
+	// for the service being started and the just-started process is torn down
+	// rather than orphaned.
+	if err := ApplyProcessContainmentPostStart(cmd); err != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		return nil, fmt.Errorf("could not contain service %s: %w", cfg.Name, err)
+	}
 
 	// Stream tagging for standard output and standard error
 	go streamLogs(cfg.Name, "out", stdoutPipe, sm.LogDir)
 	go streamLogs(cfg.Name, "err", stderrPipe, sm.LogDir)
 
 	return &RunningService{
-		Config: cfg,
-		Cmd:    cmd,
+		Name: cfg.Name,
+		Cmd:  cmd,
 	}, nil
 }
 
 func streamLogs(serviceName, stream string, pipe io.Reader, logDir string) {
 	scanner := bufio.NewScanner(pipe)
 	logPath := filepath.Join(logDir, fmt.Sprintf("%s.log", serviceName))
-	f, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		// Without the log file the stream is still drained — the child would
+		// otherwise block on a full pipe — but the failure is reported rather
+		// than silently dropped.
+		fmt.Printf("[ERROR] could not open log file %s: %v\n", logPath, err)
+	}
 	defer func() {
 		if f != nil {
 			f.Close()
@@ -270,7 +309,11 @@ func streamLogs(serviceName, stream string, pipe io.Reader, logDir string) {
 		fmt.Printf("[%s:%s] %s\n", serviceName, stream, line)
 
 		if f != nil {
-			f.Write(append(jsonData, '\n'))
+			if _, err := f.Write(append(jsonData, '\n')); err != nil {
+				fmt.Printf("[ERROR] could not write to log file %s: %v\n", logPath, err)
+				f.Close()
+				f = nil
+			}
 		}
 	}
 }
@@ -283,7 +326,7 @@ func (sm *ServiceManager) StopServices() {
 	for i := len(sm.services) - 1; i >= 0; i-- {
 		svc := sm.services[i]
 		if svc.Cmd != nil && svc.Cmd.Process != nil {
-			fmt.Printf("Stopping service: %s\n", svc.Config.Name)
+			fmt.Printf("Stopping service: %s\n", svc.Name)
 			_ = svc.Cmd.Process.Kill()
 		}
 	}

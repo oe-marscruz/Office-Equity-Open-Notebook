@@ -6,9 +6,8 @@
  * native host candidates (Rust, Go, C#) against the TypeScript reference implementation.
  */
 
-import { validateServiceTable, createBackendEnvironment } from './service-table';
-import { parseRuntimeManifest, verifyRuntimePaths } from './runtime-manifest';
-import { resolvePython, resolveNode, parsePythonVersion, parseNodeVersion } from './runtime-resolution';
+import { validateServiceTable } from './service-table';
+import { parseRuntimeManifest } from './runtime-manifest';
 import { evaluateNavigationPolicy } from './window-policy';
 import {
   formatLogLine,
@@ -16,28 +15,10 @@ import {
   createServiceExitEvent,
   validateStartServicesConfig,
 } from './process-manager';
+import type { CompatibilityResult, TestResultDetail } from '../types/compatibility';
+export type { CompatibilityResult, TestResultDetail } from '../types/compatibility';
 
-export interface TestResultDetail {
-  id: string;
-  category: 'service-table' | 'runtime-manifest' | 'runtime-resolution' | 'window-policy' | 'process-manager' | 'supervision-scenario' | 'property-case';
-  description: string;
-  passed: boolean;
-  error?: string;
-  expected?: unknown;
-  actual?: unknown;
-}
-
-export interface CompatibilityResult {
-  implementation: string;
-  suite: string;
-  version: string;
-  passed: number;
-  failed: number;
-  total: number;
-  durationMs: number;
-  timestamp: string;
-  details: readonly TestResultDetail[];
-}
+export { validateCompatibilityReport as validateCompatibilityResult } from './compatibility-result';
 
 export interface SupervisionScenarioFixture {
   id: string;
@@ -69,8 +50,6 @@ export interface CompatibilityFixtureSet {
 export function runReferenceHarness(fixtures: CompatibilityFixtureSet): CompatibilityResult {
   const startTime = Date.now();
   const details: TestResultDetail[] = [];
-  let passedCount = 0;
-  let failedCount = 0;
 
   // 1. Evaluate Pure Function Cases
   for (const tc of fixtures.pureCases) {
@@ -136,7 +115,6 @@ export function runReferenceHarness(fixtures: CompatibilityFixtureSet): Compatib
       }
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: tc.id,
       category: 'property-case',
@@ -177,7 +155,7 @@ export function runReferenceHarness(fixtures: CompatibilityFixtureSet): Compatib
           break;
         }
         default:
-          passed = true;
+          errorMsg = `Unsupported supervision scenario: ${sc.scenarioType}`;
       }
     } catch (err) {
       const exp = sc.expectedOutput as { valid?: boolean };
@@ -189,7 +167,6 @@ export function runReferenceHarness(fixtures: CompatibilityFixtureSet): Compatib
       }
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: sc.id,
       category: 'supervision-scenario',
@@ -200,6 +177,7 @@ export function runReferenceHarness(fixtures: CompatibilityFixtureSet): Compatib
     });
   }
 
+  const passedCount = details.filter(detail => detail.passed).length;
   const durationMs = Date.now() - startTime;
 
   return {
@@ -207,45 +185,10 @@ export function runReferenceHarness(fixtures: CompatibilityFixtureSet): Compatib
     suite: 'compatibility-harness-v1',
     version: fixtures.version || '1.0.0',
     passed: passedCount,
-    failed: failedCount,
-    total: passedCount + failedCount,
+    failed: details.length - passedCount,
+    total: details.length,
     durationMs,
     timestamp: new Date().toISOString(),
     details,
-  };
-}
-
-/**
- * Validates whether a result object satisfies the machine-readable CompatibilityResult schema.
- */
-export function validateCompatibilityResult(data: unknown): { valid: boolean; errors: string[] } {
-  const errors: string[] = [];
-  if (typeof data !== 'object' || data === null) {
-    return { valid: false, errors: ['Result must be a non-null object'] };
-  }
-  const obj = data as Record<string, unknown>;
-
-  if (typeof obj['implementation'] !== 'string' || !obj['implementation']) {
-    errors.push('Missing or invalid implementation field');
-  }
-  if (typeof obj['suite'] !== 'string' || !obj['suite']) {
-    errors.push('Missing or invalid suite field');
-  }
-  if (typeof obj['passed'] !== 'number' || obj['passed'] < 0) {
-    errors.push('Missing or invalid passed count');
-  }
-  if (typeof obj['failed'] !== 'number' || obj['failed'] < 0) {
-    errors.push('Missing or invalid failed count');
-  }
-  if (typeof obj['total'] !== 'number' || obj['total'] !== (obj['passed'] as number) + (obj['failed'] as number)) {
-    errors.push('total count must equal passed + failed');
-  }
-  if (!Array.isArray(obj['details'])) {
-    errors.push('details must be an array');
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
   };
 }

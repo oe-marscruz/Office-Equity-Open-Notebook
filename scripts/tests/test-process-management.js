@@ -97,6 +97,37 @@ async function run() {
 
   // 6. Verify Port Polling Helpers
   console.log('\n--- Suite 6: Port Polling Helpers ---');
+  const { startServices } = require('../start-services');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'oe-startup-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'python'));
+    fs.writeFileSync(path.join(dir, 'python', 'python.exe'), '');
+    const stopped = [];
+    await assert.rejects(startServices({
+      runtimePath: dir, dataDir: dir, encryptionKey: 'fixture',
+      credentials: { user: 'root', password: 'fixture' },
+    }, {
+      portOpen: async () => false,
+      ready: async (_port, _url, _timeout, label) => {
+        if (label === 'Frontend') throw new Error('readiness failure');
+      },
+      spawn: name => {
+        const child = new (require('node:events').EventEmitter)();
+        child.exitCode = null;
+        child.kill = signal => {
+          stopped.push(signal ? name + ':' + signal : name);
+          child.killed = true;
+          if (name !== 'worker') child.exitCode = 0;
+        };
+        process.nextTick(() => child.emit('spawn'));
+        return child;
+      },
+    }), /readiness failure/);
+    assert.deepEqual(stopped, ['worker', 'api', 'surrealdb', 'worker:SIGKILL']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
   let attemptCount = 0;
   const mockPortCheck = async (port) => {
     attemptCount++;

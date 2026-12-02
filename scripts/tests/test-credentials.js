@@ -827,6 +827,22 @@ async function run() {
       }
     });
 
+    await check('invalid stored credentials preserve the recovery candidate', async () => {
+      const dir = tempDir('migration-invalid-secrets');
+      try {
+        const pending = path.join(dir, migration.MIGRATION_PENDING_FILENAME);
+        credentials.writeSecretFile(pending, credentials.encodeSecret('recovery-candidate'));
+        credentials.writeSecretFile(path.join(dir, credentials.SECRETS_FILENAME), '{');
+        const before = fs.readFileSync(pending);
+        await assert.rejects(migration.migrateLegacyDatastore(dir, {
+          probe: () => assert.fail(), rotate: () => assert.fail(),
+        }), { code: credentials.CREDENTIAL_ERROR_INVALID_SECRETS_FILE });
+        assert.deepEqual(fs.readFileSync(pending), before);
+      } finally {
+        cleanup(dir);
+      }
+    });
+
     await check('a resolved install is never migrated', () => {
       const dir = tempDir('migration-noop');
       try {

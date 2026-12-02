@@ -192,7 +192,7 @@ export function auditNavigationPolicy(): NavigationSecurityAudit {
     { inputUrl: 'HTTP://127.0.0.1:8502/dashboard', expectedAction: 'allow', category: 'case_variant' },
     { inputUrl: 'http://127.0.0.1:8502@evil.com/', expectedAction: 'external', category: 'user_info_trick' },
     { inputUrl: 'http://user:pass@127.0.0.1:8502/', expectedAction: 'external', category: 'user_info_trick' },
-    { inputUrl: 'http://127.0.0.1:8502.evil.com/', expectedAction: 'external', category: 'domain_prefix_trick' },
+    { inputUrl: 'http://127.0.0.1:8502.evil.com/', expectedAction: 'deny', category: 'domain_prefix_trick' },
     { inputUrl: 'file:///etc/passwd', expectedAction: 'deny', category: 'alternate_scheme' },
     { inputUrl: 'file://C:/Windows/System32', expectedAction: 'deny', category: 'alternate_scheme' },
     { inputUrl: 'javascript:alert(1)', expectedAction: 'deny', category: 'alternate_scheme' },

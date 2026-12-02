@@ -579,42 +579,42 @@ function hasExistingDatastore(dataDir) {
  * @returns {string}
  */
 function ensureDatabasePassword(dataDir) {
-  const secretsFile = path.join(dataDir, SECRETS_FILENAME);
-  const contents = readProtectedSecretFile(secretsFile);
-  if (contents !== null) {
-    let parsed;
-    try {
-      parsed = JSON.parse(contents);
-    } catch (_) {
-      throw new CredentialError(
-        'Invalid database credential file',
-        CREDENTIAL_ERROR_INVALID_SECRETS_FILE,
-        secretsFile
-      );
-    }
-    const stored = parsed && typeof parsed === 'object' ? parsed.surrealPassword : undefined;
-    if (typeof stored !== 'string' || stored.length === 0) {
-      throw new CredentialError(
-        'Invalid database credential file',
-        CREDENTIAL_ERROR_INVALID_SECRETS_FILE,
-        secretsFile
-      );
-    }
-    return decodeSecretChecked(stored);
-  }
-  if (hasExistingDatastore(dataDir)) {
+  const { password } = resolveDatabaseCredentials(dataDir);
+  if (password === null) {
     throw new CredentialError(
       'Existing datastore has no credential file; recovery is required',
       CREDENTIAL_ERROR_INVALID_SECRETS_FILE,
-      secretsFile
+      path.join(dataDir, SECRETS_FILENAME)
     );
   }
-  const surrealPassword = crypto.randomBytes(DATABASE_PASSWORD_BYTES).toString('base64url');
+  return password;
+}
+
+function readDatabasePassword(file) {
+  const contents = readProtectedSecretFile(file);
+  if (contents === null) return null;
+
+  let stored;
+  try {
+    stored = JSON.parse(contents)?.surrealPassword;
+  } catch (_) {
+    // Invalid JSON and a missing field have the same on-disk error contract.
+  }
+  if (typeof stored !== 'string' || stored.length === 0) {
+    throw new CredentialError('Invalid database credential file', CREDENTIAL_ERROR_INVALID_SECRETS_FILE, file);
+  }
+  return decodeSecretChecked(stored);
+}
+
+function generateDatabasePassword() {
+  return crypto.randomBytes(DATABASE_PASSWORD_BYTES).toString('base64url');
+}
+
+function writeDatabasePassword(file, password) {
   writeSecretFile(
-    secretsFile,
-    `${JSON.stringify({ surrealPassword: encodeSecret(surrealPassword) }, null, 2)}\n`
+    file,
+    `${JSON.stringify({ surrealPassword: encodeSecret(password) }, null, 2)}\n`
   );
-  return surrealPassword;
 }
 
 /**
@@ -640,8 +640,11 @@ function ensureDatabasePassword(dataDir) {
  */
 function resolveDatabaseCredentials(dataDir) {
   const secretsFile = path.join(dataDir, SECRETS_FILENAME);
-  const hadSecrets = fs.existsSync(secretsFile);
-  if (!hadSecrets && hasExistingDatastore(dataDir)) {
+  const stored = readDatabasePassword(secretsFile);
+  if (stored !== null) {
+    return { user: DATABASE_USER, password: stored, migrationRequired: false, source: CREDENTIAL_SOURCE_STORED };
+  }
+  if (hasExistingDatastore(dataDir)) {
     return {
       user: DATABASE_USER,
       password: null,
@@ -649,13 +652,9 @@ function resolveDatabaseCredentials(dataDir) {
       source: CREDENTIAL_SOURCE_LEGACY_UNMIGRATED,
     };
   }
-  const password = ensureDatabasePassword(dataDir);
-  return {
-    user: DATABASE_USER,
-    password,
-    migrationRequired: false,
-    source: hadSecrets ? CREDENTIAL_SOURCE_STORED : CREDENTIAL_SOURCE_GENERATED,
-  };
+  const password = generateDatabasePassword();
+  writeDatabasePassword(secretsFile, password);
+  return { user: DATABASE_USER, password, migrationRequired: false, source: CREDENTIAL_SOURCE_GENERATED };
 }
 
 /**
@@ -728,6 +727,8 @@ function buildCredentialEnvironment(credentials) {
 module.exports = {
   ensureEncryptionKey,
   ensureDatabasePassword,
+  generateDatabasePassword,
+  writeDatabasePassword,
   resolveDatabaseCredentials,
   hasExistingDatastore,
   restrictToCurrentUser,

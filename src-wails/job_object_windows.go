@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
 	"unsafe"
@@ -56,18 +58,26 @@ var globalJobHandle windows.Handle
 
 func init() {
 	hJob, _, _ := procCreateJobObjectW.Call(0, 0)
-	if hJob != 0 {
-		globalJobHandle = windows.Handle(hJob)
-		var info JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-		info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-
-		procSetInformationJobObject.Call(
-			uintptr(globalJobHandle),
-			uintptr(JobObjectExtendedLimitInformation),
-			uintptr(unsafe.Pointer(&info)),
-			uintptr(unsafe.Sizeof(info)),
-		)
+	if hJob == 0 {
+		// ApplyProcessContainmentPostStart reports the missing job object.
+		return
 	}
+	var info JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+	r1, _, _ := procSetInformationJobObject.Call(
+		uintptr(hJob),
+		uintptr(JobObjectExtendedLimitInformation),
+		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Sizeof(info)),
+	)
+	if r1 == 0 {
+		// A job object without KILL_ON_JOB_CLOSE contains nothing, so it is
+		// discarded instead of pretending to supervise.
+		windows.CloseHandle(windows.Handle(hJob))
+		return
+	}
+	globalJobHandle = windows.Handle(hJob)
 }
 
 // ApplyProcessContainmentPreStart configures pre-launch attributes.
@@ -77,13 +87,26 @@ func ApplyProcessContainmentPreStart(cmd *exec.Cmd) {
 	}
 }
 
-// ApplyProcessContainmentPostStart attaches the spawned process to the Windows Job Object.
-func ApplyProcessContainmentPostStart(cmd *exec.Cmd) {
-	if globalJobHandle != 0 && cmd.Process != nil {
-		hProc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
-		if err == nil {
-			defer windows.CloseHandle(hProc)
-			procAssignProcessToJobObject.Call(uintptr(globalJobHandle), uintptr(hProc))
-		}
+// ApplyProcessContainmentPostStart attaches the spawned process to the Windows
+// Job Object.
+//
+// Failure is reported to the caller rather than logged and swallowed: a child
+// that escapes the job object outlives the app and keeps its port bound.
+func ApplyProcessContainmentPostStart(cmd *exec.Cmd) error {
+	if globalJobHandle == 0 {
+		return errors.New("process containment unavailable: the job object could not be created or configured")
 	}
+	if cmd.Process == nil {
+		return errors.New("process containment unavailable: the service has no process to attach")
+	}
+	hProc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return fmt.Errorf("could not open service PID %d for containment: %w", cmd.Process.Pid, err)
+	}
+	defer windows.CloseHandle(hProc)
+	r1, _, callErr := procAssignProcessToJobObject.Call(uintptr(globalJobHandle), uintptr(hProc))
+	if r1 == 0 {
+		return fmt.Errorf("could not assign PID %d to the job object: %w", cmd.Process.Pid, callErr)
+	}
+	return nil
 }

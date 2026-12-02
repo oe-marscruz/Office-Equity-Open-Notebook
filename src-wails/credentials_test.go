@@ -157,6 +157,82 @@ func TestStripsDomainQualifier(t *testing.T) {
 	}
 }
 
+func TestWriteSecretFilePreservesAnExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, SecretsFilename)
+	if err := os.WriteFile(path, []byte("existing credential"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSecretFile(path, "replacement credential"); err == nil {
+		t.Fatal("credential write succeeded over an existing file")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "existing credential" {
+		t.Fatal("credential write changed an existing file")
+	}
+	assertNoTemporaryRemains(t, dir)
+}
+
+func TestWriteSecretFileLeavesNoTemporaryRemains(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, SecretsFilename)
+	if err := writeSecretFile(path, "credential"); err != nil {
+		t.Fatal(err)
+	}
+	assertNoTemporaryRemains(t, dir)
+}
+
+// assertNoTemporaryRemains fails when anything but the published file is left
+// in dir: an atomic publication never strands a temporary or partial file.
+func assertNoTemporaryRemains(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if len(names) != 1 || names[0] != SecretsFilename {
+		t.Fatalf("unexpected directory contents after a credential write: %v", names)
+	}
+}
+
+func TestACLPrincipalIsVerified(t *testing.T) {
+	// icacls renders the granted account domain-qualified, so the principal is
+	// compared after stripping the domain — exactly as the restriction command
+	// resolved it.
+	granted := "C:\\data\\secrets.json UNIVERSITY\\cruzmars:(F)\n"
+	if !IsRestrictedACLForUser(granted, "cruzmars") {
+		t.Error("a full-control ACE for the current user was not accepted")
+	}
+	if !IsRestrictedACLForUser(granted, "UNIVERSITY\\cruzmars") {
+		t.Error("a domain-qualified current user was not accepted")
+	}
+
+	// A single full-control ACE for some other account is not owner-only.
+	stranger := "C:\\data\\secrets.json UNIVERSITY\\someone_else:(F)\n"
+	if IsRestrictedACLForUser(stranger, "cruzmars") {
+		t.Error("a full-control ACE for another account was accepted")
+	}
+
+	// A raw SID cannot be compared against a name and fails closed.
+	sid := "C:\\data\\secrets.json *S-1-5-21-100:(F)\n"
+	if IsRestrictedACLForUser(sid, "cruzmars") {
+		t.Error("a raw SID ACE was accepted for a named user")
+	}
+
+	// Case-insensitive account comparison, as Windows treats names.
+	upper := "C:\\data\\secrets.json UNIVERSITY\\CRUZMARS:(F)\n"
+	if !IsRestrictedACLForUser(upper, "cruzmars") {
+		t.Error("a case-differing account name was not accepted")
+	}
+}
+
 func TestFreshInstallGeneratesRandomPassword(t *testing.T) {
 	dir := t.TempDir()
 	credentials, err := ResolveDatabaseCredentials(dir)
@@ -268,7 +344,7 @@ func TestEncryptionKeyIsStableAndObfuscatedAtRest(t *testing.T) {
 	if len(first) != EncryptionKeyBytes*2 {
 		t.Errorf("key length = %d, want %d", len(first), EncryptionKeyBytes*2)
 	}
-	if !isLowerHex(first) {
+	if !isHex(first) {
 		t.Errorf("key %q is not hexadecimal", first)
 	}
 

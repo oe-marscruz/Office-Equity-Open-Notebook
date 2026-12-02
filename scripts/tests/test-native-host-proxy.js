@@ -9,7 +9,7 @@ const path = require('path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const COMPILED_CONTRACT_PATH = path.join(PROJECT_ROOT, 'dist/src/contracts/native-proxy.js');
-const REPORT_OUTPUT_DIR = path.join(PROJECT_ROOT, '.artifacts/reports/x19');
+const REPORT_OUTPUT_DIR = require('./temp-output')();
 const REPORT_FILE_PATH = path.join(REPORT_OUTPUT_DIR, 'native_host_proxy.json');
 
 function runTest() {
@@ -102,9 +102,6 @@ function runTest() {
 
   // Step 7: Save Report Deliverable
   console.log('\n--- Test 7: Writing X19 Deliverable Report ---');
-  if (!fs.existsSync(REPORT_OUTPUT_DIR)) {
-    fs.mkdirSync(REPORT_OUTPUT_DIR, { recursive: true });
-  }
   fs.writeFileSync(REPORT_FILE_PATH, JSON.stringify(result, null, 2), 'utf8');
   console.log(`  -> Report saved to: ${REPORT_FILE_PATH}`);
 

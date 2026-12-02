@@ -126,6 +126,12 @@ assert.ok(matrix.variants.core_minimal_nsis_addon, 'Core minimal in matrix');
 assert.strictEqual(matrix.preferredVariantId, 'core_minimal_nsis_addon', 'Preferred variant must be core_minimal_nsis_addon');
 assert.strictEqual(matrix.offlinePrivacyCompliant, true, 'Matrix decision must be offline privacy compliant');
 assert.ok(matrix.metrics.maxSizeSavingsPercent > 50, 'Max size savings should exceed 50%');
+const partial = generateInstallerComparisonMatrix({ mockErrorVariant: 'core_minimal_nsis_addon', mockErrorAction: 'upgrade' });
+const preferred = partial.variants[partial.preferredVariantId];
+assert.ok(preferred.lifecycleChecksPassed < preferred.lifecycleChecksCount);
+assert.ok(partial.decisionReasoning.includes(
+  `Preferred variant passed ${preferred.lifecycleChecksPassed} of ${preferred.lifecycleChecksCount} simulated lifecycle checks.`
+));
 assert.ok(matrix.decisionReasoning.length >= 4, 'Decision reasoning should provide at least 4 detailed points');
 
 console.log('  -> Preferred variant selection engine and comparison matrix validated.');

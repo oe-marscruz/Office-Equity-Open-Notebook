@@ -9,13 +9,11 @@ import (
 
 // App struct holds application state and Wails bindings.
 type App struct {
-	ctx          context.Context
-	serviceMgr   *ServiceManager
-	navPolicy    *NavigationPolicy
-	proxyServer  *ProxyServer
-	runtimePath  string
-	dataDir      string
-	logDir       string
+	serviceMgr  *ServiceManager
+	proxyServer *ProxyServer
+	runtimePath string
+	dataDir     string
+	logDir      string
 }
 
 // NewApp creates a new App application struct.
@@ -31,7 +29,6 @@ func NewApp(enableProxy bool) *App {
 
 	return &App{
 		serviceMgr:  NewServiceManager(runtimePath, dataDir, logDir),
-		navPolicy:   NewNavigationPolicy("http://127.0.0.1:8502"),
 		proxyServer: NewProxyServer(enableProxy, "127.0.0.1:8503", "http://127.0.0.1:5055", filepath.Join(runtimePath, "frontend")),
 		runtimePath: runtimePath,
 		dataDir:     dataDir,
@@ -39,11 +36,7 @@ func NewApp(enableProxy bool) *App {
 	}
 }
 
-// startup is called when the app starts. The context is saved
-// so we can call the runtime methods.
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-
+func (a *App) startup(_ context.Context) {
 	// 1. Verify runtime components
 	missing := CheckMissingFiles(a.runtimePath)
 	if len(missing) > 0 {

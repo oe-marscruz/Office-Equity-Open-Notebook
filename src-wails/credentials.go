@@ -66,6 +66,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -284,18 +285,14 @@ func EncodeSecretWith(secret string, key []byte) string {
 // carries the prefix but cannot be decoded is an error rather than a silent
 // fallback to the raw string: the raw string is not the password.
 func DecodeSecretWith(stored string, key []byte) (string, error) {
-	raw := strings.TrimSpace(stored)
-	if !strings.HasPrefix(raw, ObfuscationPrefix) {
-		if err := validateSecretValue(raw); err != nil {
-			return "", err
+	decoded := strings.TrimSpace(stored)
+	if encoded, ok := strings.CutPrefix(decoded, ObfuscationPrefix); ok {
+		obfuscated, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return "", newCredentialError(CredentialErrorInvalidSecretValue, "Invalid encoded credential", "")
 		}
-		return raw, nil
+		decoded = string(XorObfuscate(obfuscated, key))
 	}
-	obfuscated, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, ObfuscationPrefix))
-	if err != nil {
-		return "", newCredentialError(CredentialErrorInvalidSecretValue, "Invalid encoded credential", "")
-	}
-	decoded := string(XorObfuscate(obfuscated, key))
 	if err := validateSecretValue(decoded); err != nil {
 		return "", err
 	}
@@ -357,7 +354,7 @@ func CheckRestrictedToCurrentUser(file string) error {
 		if err != nil {
 			return newCredentialError(CredentialErrorPermissionsTooOpen, "Could not inspect credential file permissions", file)
 		}
-		if !IsRestrictedACLListing(string(output)) {
+		if !IsRestrictedACLForUser(string(output), CurrentUsername()) {
 			return newCredentialError(CredentialErrorPermissionsTooOpen, "Credential file permissions are too open", file)
 		}
 		return nil
@@ -379,7 +376,35 @@ func CheckRestrictedToCurrentUser(file string) error {
 // lines are isolated before counting. Exactly one non-inherited full-control
 // ACE is the only accepted shape.
 func IsRestrictedACLListing(listing string) bool {
-	aces := make([]string, 0, 4)
+	lines := aclAceLines(listing)
+	return len(lines) == 1 &&
+		!strings.Contains(lines[0], "(I)") &&
+		strings.HasSuffix(lines[0], "(F)")
+}
+
+// IsRestrictedACLForUser reports whether a listing is both the restricted
+// shape and a grant to username rather than to some other principal.
+//
+// The shape classifier alone would accept a full-control ACE for any account:
+// a file granted to Everyone is not restricted just because it has exactly one
+// ACE. IsRestrictedACLListing stays as the shared shape contract (every host
+// asserts the same fixture samples against it), so the principal check is
+// layered on top here instead.
+func IsRestrictedACLForUser(listing, username string) bool {
+	if !IsRestrictedACLListing(listing) {
+		return false
+	}
+	for _, ace := range aclAceLines(listing) {
+		if !aceGrantsUser(ace, username) {
+			return false
+		}
+	}
+	return true
+}
+
+// aclAceLines returns the icacls ACE lines of a listing, diagnostics stripped.
+func aclAceLines(listing string) []string {
+	var lines []string
 	for _, line := range strings.Split(listing, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" ||
@@ -389,13 +414,43 @@ func IsRestrictedACLListing(listing string) bool {
 			strings.HasPrefix(trimmed, "Mandatory Label") {
 			continue
 		}
-		aces = append(aces, trimmed)
+		lines = append(lines, trimmed)
 	}
-	if len(aces) != 1 {
+	return lines
+}
+
+// acePrincipal extracts the account an icacls ACE line grants. An ACE renders
+// as "<path> <principal>:(F)" — or, on a wrapped line, just "<principal>:(F)" —
+// so the principal is the token between the final space and the rights mask.
+func acePrincipal(ace string) (string, bool) {
+	trimmed := strings.TrimSpace(ace)
+	rights, ok := strings.CutSuffix(trimmed, "(F)")
+	if !ok {
+		return "", false
+	}
+	name, ok := strings.CutSuffix(strings.TrimRight(rights, " \t"), ":")
+	if !ok {
+		return "", false
+	}
+	cut := strings.LastIndexAny(name, " \t")
+	if cut < 0 {
+		return "", false
+	}
+	principal := strings.TrimSpace(name[cut+1:])
+	return principal, principal != ""
+}
+
+// aceGrantsUser reports whether an ACE's account is username, ignoring the
+// domain qualifier. icacls resolves the bare account name the restriction
+// command granted into its domain-qualified form, and Windows account names are
+// case-insensitive. A raw SID ("*S-1-...") cannot be compared against a name
+// and fails closed.
+func aceGrantsUser(ace, username string) bool {
+	principal, ok := acePrincipal(ace)
+	if !ok || strings.HasPrefix(principal, "*") || username == "" {
 		return false
 	}
-	ace := aces[0]
-	return !strings.Contains(ace, "(I)") && strings.HasSuffix(ace, "(F)")
+	return strings.EqualFold(StripUserDomain(principal), StripUserDomain(username))
 }
 
 // IsRestrictedPosixMode reports whether a POSIX mode grants nothing to group or
@@ -404,29 +459,67 @@ func IsRestrictedPosixMode(mode uint32) bool {
 	return mode&0o077 == 0
 }
 
-// writeSecretFile writes contents to file and restricts it to the current OS
-// user, failing rather than leaving an unrestricted secret behind.
+// writeSecretFile writes contents to file as an atomic publication and
+// restricts it to the current OS user, failing rather than leaving an
+// unrestricted secret behind.
+//
+// The data lands in a temporary sibling first, is restricted and synced there,
+// and is then hard-linked into place: a crash or failure never leaves a partial
+// or unrestricted file at the final path, and the link fails rather than
+// replacing a credential file that already exists — it may hold the only copy
+// of a password the datastore still accepts.
+//
+// Hard links need a filesystem that supports them (NTFS and the usual POSIX
+// filesystems do, and the user-data directory always sits on one).
 func writeSecretFile(file, contents string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
 		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not create credential directory", file)
 	}
-	handle, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
+	temp := tempSibling(file)
+	if err := writeRestrictedTemp(temp, contents); err != nil {
+		os.Remove(temp)
+		return err
+	}
+	if err := os.Link(temp, file); err != nil {
+		os.Remove(temp)
 		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not create credential file", file)
 	}
-	if err := RestrictToCurrentUser(file); err != nil {
-		handle.Close()
+	if err := os.Remove(temp); err != nil {
+		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not publish credential file", file)
+	}
+	return nil
+}
+
+// tempSibling builds a unique sibling of file, so two publications racing in
+// the same directory cannot fight over one temporary name.
+func tempSibling(file string) string {
+	return filepath.Join(
+		filepath.Dir(file),
+		fmt.Sprintf(".%s.tmp-%d-%d", filepath.Base(file), os.Getpid(), time.Now().UnixNano()))
+}
+
+// writeRestrictedTemp creates temp, restricts it to the current user, and
+// syncs the contents to disk.
+func writeRestrictedTemp(temp, contents string) (err error) {
+	handle, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not create credential file", temp)
+	}
+	defer func() {
+		if closeErr := handle.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	if err := RestrictToCurrentUser(temp); err != nil {
 		return err
 	}
 	if _, err := handle.WriteString(contents); err != nil {
-		handle.Close()
-		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not write credential file", file)
+		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not write credential file", temp)
 	}
 	if err := handle.Sync(); err != nil {
-		handle.Close()
-		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not persist credential file", file)
+		return newCredentialError(CredentialErrorInvalidSecretsFile, "Could not persist credential file", temp)
 	}
-	return handle.Close()
+	return nil
 }
 
 // readProtectedSecretFile reads a secret file, or returns ("", false, nil) when
@@ -491,110 +584,69 @@ func HasExistingDatastore(dataDir string) (bool, error) {
 	return info.Size() > 0, nil
 }
 
-// EnsureDatabasePassword returns the persisted database password for dataDir,
-// generating one on first use.
-//
-// A secrets file that cannot be parsed or decoded is reported and left
-// untouched: it may still hold the only copy of the password the datastore
-// accepts, and rewriting it would turn a recoverable problem into a lockout.
-// The legacy-unmigrated case is signalled by ResolveDatabaseCredentials, not
-// here.
+// EnsureDatabasePassword reads or provisions a password and rejects a legacy
+// datastore that needs recovery.
 func EnsureDatabasePassword(dataDir string) (string, error) {
-	secretsFile := filepath.Join(dataDir, SecretsFilename)
-	contents, exists, err := readProtectedSecretFile(secretsFile)
+	credentials, err := ResolveDatabaseCredentials(dataDir)
 	if err != nil {
 		return "", err
 	}
+	if credentials.Password == nil {
+		return "", newCredentialError(CredentialErrorInvalidSecretsFile, "Existing datastore has no credential file; recovery is required", filepath.Join(dataDir, SecretsFilename))
+	}
+	return *credentials.Password, nil
+}
+
+// ResolveDatabaseCredentials reports the source of the persisted password.
+// A datastore without a secrets file requires migration to obtain a password.
+func ResolveDatabaseCredentials(dataDir string) (DatabaseCredentials, error) {
+	secretsFile := filepath.Join(dataDir, SecretsFilename)
+	contents, exists, err := readProtectedSecretFile(secretsFile)
+	if err != nil {
+		return DatabaseCredentials{}, err
+	}
+	credentials := DatabaseCredentials{User: DatabaseUser, Source: CredentialSourceStored}
 	if exists {
 		var parsed struct {
 			SurrealPassword string `json:"surrealPassword"`
 		}
 		if err := json.Unmarshal([]byte(contents), &parsed); err != nil || parsed.SurrealPassword == "" {
-			return "", newCredentialError(CredentialErrorInvalidSecretsFile, "Invalid database credential file", secretsFile)
+			return DatabaseCredentials{}, newCredentialError(CredentialErrorInvalidSecretsFile, "Invalid database credential file", secretsFile)
 		}
-		return DecodeSecret(parsed.SurrealPassword)
+		password, err := DecodeSecret(parsed.SurrealPassword)
+		if err != nil {
+			return DatabaseCredentials{}, err
+		}
+		credentials.Password = &password
+		return credentials, nil
 	}
 	found, err := HasExistingDatastore(dataDir)
 	if err != nil {
-		return "", err
+		return DatabaseCredentials{}, err
 	}
 	if found {
-		return "", newCredentialError(CredentialErrorInvalidSecretsFile, "Existing datastore has no credential file; recovery is required", secretsFile)
+		credentials.Source = CredentialSourceLegacyUnmigrated
+		credentials.MigrationRequired = true
+		return credentials, nil
 	}
-	password, err := randomPassword()
-	if err != nil {
-		return "", err
+
+	var buffer [DatabasePasswordBytes]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return DatabaseCredentials{}, newCredentialError(CredentialErrorInvalidSecretValue, "Secure random generator failed", "")
 	}
+	password := base64.RawURLEncoding.EncodeToString(buffer[:])
 	encoded, err := json.MarshalIndent(map[string]string{
 		"surrealPassword": EncodeSecret(password),
 	}, "", "  ")
 	if err != nil {
-		return "", newCredentialError(CredentialErrorInvalidSecretsFile, "Could not serialize database credential", secretsFile)
+		return DatabaseCredentials{}, newCredentialError(CredentialErrorInvalidSecretsFile, "Could not serialize database credential", secretsFile)
 	}
 	if err := writeSecretFile(secretsFile, string(encoded)+"\n"); err != nil {
-		return "", err
-	}
-	return password, nil
-}
-
-// randomPassword generates a random base64url password.
-//
-// A random-source failure stops startup: a deterministic placeholder would be
-// a publicly known password on a loopback service.
-func randomPassword() (string, error) {
-	buffer := make([]byte, DatabasePasswordBytes)
-	if _, err := rand.Read(buffer); err != nil {
-		return "", newCredentialError(CredentialErrorInvalidSecretValue, "Secure random generator failed", "")
-	}
-	return base64.RawURLEncoding.EncodeToString(buffer), nil
-}
-
-// ResolveDatabaseCredentials resolves the SurrealDB credentials to start the
-// database with.
-//
-// Every host reports one of three states for the same on-disk situation:
-// "generated" for a fresh install, "stored" for a readable secrets file, and
-// "legacy-unmigrated" for a datastore without a secrets file. The last one
-// carries no password, because SurrealDB applies the initial root credentials
-// only when no root user exists yet: a password invented here would have no
-// effect and the backend would be locked out of its own data.
-func ResolveDatabaseCredentials(dataDir string) (DatabaseCredentials, error) {
-	secretsFile := filepath.Join(dataDir, SecretsFilename)
-	_, statErr := os.Stat(secretsFile)
-	hadSecrets := statErr == nil
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return DatabaseCredentials{}, newCredentialError(CredentialErrorInvalidSecretsFile, "Could not inspect database credential file", secretsFile)
-	}
-
-	if !hadSecrets {
-		found, err := HasExistingDatastore(dataDir)
-		if err != nil {
-			return DatabaseCredentials{}, err
-		}
-		if found {
-			return DatabaseCredentials{
-				User:              DatabaseUser,
-				Password:          nil,
-				MigrationRequired: true,
-				Source:            CredentialSourceLegacyUnmigrated,
-			}, nil
-		}
-	}
-
-	password, err := EnsureDatabasePassword(dataDir)
-	if err != nil {
 		return DatabaseCredentials{}, err
 	}
-	source := CredentialSourceGenerated
-	if hadSecrets {
-		source = CredentialSourceStored
-	}
-	return DatabaseCredentials{
-		User:              DatabaseUser,
-		Password:          &password,
-		MigrationRequired: false,
-		Source:            source,
-	}, nil
+	credentials.Password = &password
+	credentials.Source = CredentialSourceGenerated
+	return credentials, nil
 }
 
 // EnsureEncryptionKey returns the persisted encryption key for dataDir,
@@ -615,7 +667,7 @@ func EnsureEncryptionKey(dataDir string) (string, error) {
 		if err != nil {
 			return "", newCredentialError(CredentialErrorInvalidSecretValue, "Invalid encryption key", keyFile)
 		}
-		if len(key) != EncryptionKeyBytes*2 || !isLowerHex(key) {
+		if len(key) != EncryptionKeyBytes*2 || !isHex(key) {
 			return "", newCredentialError(CredentialErrorInvalidSecretValue, "Invalid encryption key", keyFile)
 		}
 		return key, nil
@@ -638,9 +690,8 @@ func EnsureEncryptionKey(dataDir string) (string, error) {
 	return key, nil
 }
 
-// isLowerHex reports whether value is 64 lowercase hex digits or similar: the
-// on-disk shape of the encryption key.
-func isLowerHex(value string) bool {
+// isHex checks the encryption key alphabet, including legacy uppercase digits.
+func isHex(value string) bool {
 	for _, r := range value {
 		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
 			return false

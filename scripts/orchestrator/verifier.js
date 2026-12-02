@@ -5,26 +5,15 @@
  * Executes TypeScript builds and contract/regression test suites.
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
-const LOCAL_NODE_BIN = path.join(PROJECT_ROOT, '.local_tools/node-v22.14.0-linux-x64/bin');
-
-function getEnvironment() {
-  const env = { ...process.env };
-  if (fs.existsSync(LOCAL_NODE_BIN)) {
-    env.PATH = `${LOCAL_NODE_BIN}:${env.PATH}`;
-  }
-  return env;
-}
-
-function runCommand(command, cwd = PROJECT_ROOT) {
+function runScript(file) {
   try {
-    const stdout = execSync(command, {
-      cwd,
-      env: getEnvironment(),
+    const stdout = execFileSync(process.execPath, [file], {
+      cwd: PROJECT_ROOT,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -38,16 +27,16 @@ function runCommand(command, cwd = PROJECT_ROOT) {
 }
 
 function runVerification() {
-  const env = getEnvironment();
   const results = [];
 
   console.log('--- [1/2] Running TypeScript Type Check & Build ---');
-  const typecheck = runCommand('npm run build:types');
+  const typecheck = runScript('scripts/build-types.js');
   results.push({ name: 'build:types', passed: typecheck.passed, output: typecheck.output });
   if (typecheck.passed) {
     console.log('✓ TypeScript build succeeded.');
   } else {
     console.error('✗ TypeScript build failed:\n' + typecheck.output);
+    return { allPassed: false, results };
   }
 
   console.log('\n--- [2/2] Running Mechanical Test Suites ---');
@@ -57,7 +46,7 @@ function runVerification() {
     .sort();
 
   for (const file of testFiles) {
-    const res = runCommand(`node scripts/tests/${file}`);
+    const res = runScript(path.join(testDir, file));
     results.push({ name: file, passed: res.passed, output: res.output });
     if (res.passed) {
       console.log(`✓ ${file}: PASSED`);

@@ -11,7 +11,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const FIXTURE_PATH = path.join(PROJECT_ROOT, 'tests/contracts/static-client-cases.json');
 const COMPILED_CONTRACT_PATH = path.join(PROJECT_ROOT, 'dist/src/contracts/static-client.js');
 const BUILD_SCRIPT_PATH = path.join(PROJECT_ROOT, 'scripts/build-static-client.js');
-const REPORT_OUTPUT_DIR = path.join(PROJECT_ROOT, '.artifacts/reports/l3_3');
+const REPORT_OUTPUT_DIR = require('./temp-output')();
 const REPORT_FILE_PATH = path.join(REPORT_OUTPUT_DIR, 'static_client_poc.json');
 
 function runTest() {
@@ -40,7 +40,7 @@ function runTest() {
 
   // Step 2: Execute parallel static/client build
   console.log('\n--- Test 1: Building Parallel Static/Client POC Artifact ---');
-  const buildManifest = buildStaticClientPoc();
+  const buildManifest = buildStaticClientPoc(path.join(REPORT_OUTPUT_DIR, 'site'));
   if (!buildManifest || !buildManifest.nextStandaloneIntact) {
     throw new Error('Build manifest missing or Next standalone preservation check failed');
   }
@@ -98,9 +98,6 @@ function runTest() {
 
   // Step 7: Write Report Deliverable
   console.log('\n--- Test 6: Writing Report Deliverable ---');
-  if (!fs.existsSync(REPORT_OUTPUT_DIR)) {
-    fs.mkdirSync(REPORT_OUTPUT_DIR, { recursive: true });
-  }
   fs.writeFileSync(REPORT_FILE_PATH, JSON.stringify(result, null, 2), 'utf8');
   console.log(`  -> Report saved to: ${REPORT_FILE_PATH}`);
 

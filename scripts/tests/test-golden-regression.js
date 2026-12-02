@@ -9,7 +9,7 @@ const path = require('path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const COMPILED_CONTRACT_PATH = path.join(PROJECT_ROOT, 'dist/src/contracts/golden-regression.js');
-const REPORT_OUTPUT_DIR = path.join(PROJECT_ROOT, '.artifacts/reports/l8_3');
+const REPORT_OUTPUT_DIR = require('./temp-output')();
 const REPORT_FILE_PATH = path.join(REPORT_OUTPUT_DIR, 'golden_regression_report.json');
 
 function runTest() {
@@ -92,9 +92,6 @@ function runTest() {
 
   // Step 6: Save Output Deliverable JSON
   console.log('\n--- Step 6: Saving Deliverable Report JSON ---');
-  if (!fs.existsSync(REPORT_OUTPUT_DIR)) {
-    fs.mkdirSync(REPORT_OUTPUT_DIR, { recursive: true });
-  }
   fs.writeFileSync(REPORT_FILE_PATH, JSON.stringify(fullReport, null, 2), 'utf8');
   console.log(`  -> Audit report saved to: ${REPORT_FILE_PATH}`);
 

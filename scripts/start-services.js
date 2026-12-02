@@ -11,6 +11,7 @@
  * by the standalone `scripts/run-services.js` CLI for headless verification.
  */
 
+const { once } = require('node:events');
 const { execFileSync } = require('child_process');
 const { spawnServiceProcess } = require('./service-diagnostics');
 const {
@@ -70,27 +71,6 @@ function resolvePython(runtimePath) {
     const minor = parseInt(m[2], 10);
     if (major !== 3 || minor < 11 || minor >= 13) {
       return { path: system, source: 'system', invalidVersion: `${major}.${minor}` };
-    }
-    return { path: system, source: 'system' };
-  } catch (_) {
-    return null;
-  }
-}
-
-function resolveNode(runtimePath) {
-  const bundled = path.join(runtimePath, 'node', 'node.exe');
-  if (fs.existsSync(bundled)) return { path: bundled, source: 'bundled' };
-
-  const system = findOnPath('node.exe') || findOnPath('node');
-  if (!system) return null;
-
-  try {
-    const out = execFileSync(system, ['--version'], { encoding: 'utf8' }).trim();
-    const m = out.match(/v(\d+)/);
-    if (!m) return null;
-    const major = parseInt(m[1], 10);
-    if (major < 18) {
-      return { path: system, source: 'system', invalidVersion: major };
     }
     return { path: system, source: 'system' };
   } catch (_) {
@@ -243,11 +223,10 @@ function resolveStartupCredentials(cfg, dataDir) {
  *   Resolved SurrealDB credentials. When omitted, they are resolved from the
  *   install's secret store so the services never start with a fixed password.
  */
-async function startServices(cfg) {
+async function startServices(cfg, { spawn = spawnServiceProcess, ready = waitForServiceReady, portOpen = isPortOpen } = {}) {
   const { runtimePath, dataDir, encryptionKey } = cfg;
   const backendPath = path.join(runtimePath, 'backend');
   const surrealExe = path.join(runtimePath, 'surreal', 'surreal.exe');
-  const frontendDir = path.join(runtimePath, 'frontend');
   const tiktokenCache = path.join(runtimePath, 'tiktoken-cache');
 
   // Resolve Python: bundled runtime first, then system PATH.
@@ -276,7 +255,7 @@ async function startServices(cfg) {
 
   // Check for port conflicts before starting anything.
   for (const [name, port] of Object.entries(PORTS)) {
-    if (await isPortOpen(port)) {
+    if (await portOpen(port)) {
       throw new Error(
         `Port ${port} is already in use (${name}). Another Open Notebook instance or another service is running. Close it and try again.`
       );
@@ -303,10 +282,7 @@ async function startServices(cfg) {
   // that can authenticate is the one being replaced.
   //
   // `cfg.credentials` is honoured only for tests, which supply their own.
-  const startup = resolveStartupCredentials(cfg, dataDir);
-  let credentials = startup.credentials;
-  const needsMigration = startup.needsMigration;
-  const credentialEnv = startup.credentialEnv;
+  const { needsMigration, credentialEnv } = resolveStartupCredentials(cfg, dataDir);
   const surrealDbFile = path.join(dataDir, 'surrealdb', 'mydatabase.db');
 
   let backendEnv = {
@@ -329,14 +305,14 @@ async function startServices(cfg) {
   };
 
   const children = [];
-  function spawnService(name, command, args, opts) {
-    const child = spawnServiceProcess(name, command, args, {
+  async function spawnService(name, command, args, opts) {
+    const child = spawn(name, command, args, {
       cwd: opts.cwd || dataDir,
       env: opts.env || backendEnv,
       logsDir,
     });
+    await once(child, 'spawn');
     children.push(child);
-    return child;
   }
 
   async function stopChildren() {
@@ -352,7 +328,7 @@ async function startServices(cfg) {
     await sleep(1500);
     for (const child of children) {
       try {
-        if (child.exitCode === null && !child.killed) {
+        if (child.exitCode === null && child.signalCode == null) {
           child.kill('SIGKILL');
         }
       } catch (_) {
@@ -361,53 +337,49 @@ async function startServices(cfg) {
     }
   }
 
-  // 1. SurrealDB
-  spawnService(
-    'surrealdb',
-    surrealExe,
-    ['start', '--log', 'info', '--bind', `127.0.0.1:${PORTS.surreal}`, `rocksdb:${surrealDbFile}`],
-    { cwd: dataDir, env: backendEnv }
-  );
-  await waitForServiceReady(PORTS.surreal, `http://127.0.0.1:${PORTS.surreal}/health`, 60000, 'SurrealDB');
+  try {
+    // 1. SurrealDB
+    await spawnService(
+      'surrealdb',
+      surrealExe,
+      ['start', '--log', 'info', '--bind', `127.0.0.1:${PORTS.surreal}`, `rocksdb:${surrealDbFile}`],
+      { cwd: dataDir, env: backendEnv }
+    );
+    await ready(PORTS.surreal, `http://127.0.0.1:${PORTS.surreal}/health`, 60000, 'SurrealDB');
 
-  // 1b. Rotate a legacy datastore to a provisioned password. This runs after
-  // SurrealDB is listening and before any other service starts, so no service
-  // is ever handed a password the datastore has already replaced.
-  if (needsMigration) {
-    try {
+    // 1b. Rotate a legacy datastore to a provisioned password. This runs after
+    // SurrealDB is listening and before any other service starts, so no service
+    // is ever handed a password the datastore has already replaced.
+    if (needsMigration) {
       const migrated = await prepareDatabaseCredentials(dataDir, surrealDatastore());
-      credentials = migrated;
       backendEnv = { ...backendEnv, ...buildCredentialEnvironment(migrated) };
-    } catch (error) {
-      // A failed migration must not leave the datastore we just spawned running:
-      // the next launch would report a port conflict against the orphan and the
-      // real cause would be hidden.
-      await stopChildren();
-      throw error;
     }
-  }
 
-  // 2. FastAPI backend
-  spawnService(
-    'api',
-    pythonExe,
-    ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', String(PORTS.api)],
-    { cwd: backendPath, env: backendEnv }
-  );
-  // Backend provides a root endpoint / and maybe /health
-  await waitForServiceReady(PORTS.api, `http://127.0.0.1:${PORTS.api}/`, 120000, 'API');
+    // 2. FastAPI backend
+    await spawnService(
+      'api',
+      pythonExe,
+      ['-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', String(PORTS.api)],
+      { cwd: backendPath, env: backendEnv }
+    );
+    // Backend provides a root endpoint / and maybe /health
+    await ready(PORTS.api, `http://127.0.0.1:${PORTS.api}/`, 120000, 'API');
 
-  // 3. Background worker
-  spawnService(
-    'worker',
-    pythonExe,
-    ['-m', 'surreal_commands.cli.worker', '--import-modules', 'commands', '--max-tasks', '5'],
-    { cwd: backendPath, env: backendEnv }
-  );
+    // 3. Background worker
+    await spawnService(
+      'worker',
+      pythonExe,
+      ['-m', 'surreal_commands.cli.worker', '--import-modules', 'commands', '--max-tasks', '5'],
+      { cwd: backendPath, env: backendEnv }
+    );
 
-  // 4. Native embedded frontend server (served on port 8502 by native host)
-  if (cfg.waitReady !== false) {
-    await waitForServiceReady(PORTS.frontend, `http://127.0.0.1:${PORTS.frontend}/`, 120000, 'Frontend');
+    // 4. Native embedded frontend server (served on port 8502 by native host)
+    if (cfg.waitReady !== false) {
+      await ready(PORTS.frontend, `http://127.0.0.1:${PORTS.frontend}/`, 120000, 'Frontend');
+    }
+  } catch (error) {
+    await stopChildren();
+    throw error;
   }
 
   return {

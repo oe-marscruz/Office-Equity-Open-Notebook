@@ -57,6 +57,31 @@ export const SERVICE_TABLE: ServiceTable = Object.freeze({
   ],
 });
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65535;
+}
+
+function isEnvironment(value: unknown): value is Record<string, string | undefined> {
+  return isRecord(value) && Object.values(value).every(v => v === undefined || typeof v === 'string');
+}
+
+function isReadinessPolicy(value: unknown): value is NonNullable<ServiceDefinition['readinessPolicy']> {
+  if (!isRecord(value)) return false;
+  const { type, port, httpUrl, httpStatusExpected, timeoutMs, label } = value;
+  return (type === 'http' || type === 'port' || type === 'process' || type === 'none')
+    && (port === undefined || isPort(port))
+    && (httpUrl === undefined || typeof httpUrl === 'string')
+    && (httpStatusExpected === undefined || httpStatusExpected === '2xx' ||
+      (typeof httpStatusExpected === 'number' && Number.isInteger(httpStatusExpected) &&
+        httpStatusExpected >= 100 && httpStatusExpected <= 599))
+    && (timeoutMs === undefined || (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs >= 0))
+    && (label === undefined || typeof label === 'string');
+}
+
 export function validateServiceDefinition(def: unknown): ServiceDefinition {
   if (typeof def !== 'object' || def === null) {
     throw new TypeError('ServiceDefinition must be an object');
@@ -71,16 +96,13 @@ export function validateServiceDefinition(def: unknown): ServiceDefinition {
   if (!Array.isArray(d['args']) || !d['args'].every((a) => typeof a === 'string')) {
     throw new TypeError('ServiceDefinition.args must be an array of strings');
   }
-  return {
-    name: d['name'],
-    command: d['command'],
-    args: d['args'] as string[],
-    cwd: typeof d['cwd'] === 'string' ? d['cwd'] : undefined,
-    env: typeof d['env'] === 'object' && d['env'] !== null ? (d['env'] as Record<string, string>) : undefined,
-    readinessPolicy: typeof d['readinessPolicy'] === 'object' && d['readinessPolicy'] !== null
-      ? (d['readinessPolicy'] as ServiceDefinition['readinessPolicy'])
-      : undefined,
-  };
+  const { env, cwd, readinessPolicy } = d;
+  if (env !== undefined && !isEnvironment(env)) throw new TypeError('Invalid service environment');
+  if (cwd !== undefined && typeof cwd !== 'string') throw new TypeError('Invalid service cwd');
+  if (readinessPolicy !== undefined && !isReadinessPolicy(readinessPolicy)) {
+    throw new TypeError('Invalid service readiness policy');
+  }
+  return { name: d['name'], command: d['command'], args: d['args'], cwd, env, readinessPolicy };
 }
 
 export function validateServiceTable(table: unknown): ServiceTable {
@@ -91,8 +113,9 @@ export function validateServiceTable(table: unknown): ServiceTable {
   if (typeof t['version'] !== 'string') {
     throw new TypeError('ServiceTable.version must be a string');
   }
-  if (typeof t['defaultPorts'] !== 'object' || t['defaultPorts'] === null) {
-    throw new TypeError('ServiceTable.defaultPorts must be an object');
+  const ports = t['defaultPorts'];
+  if (!isRecord(ports) || !isPort(ports.surreal) || !isPort(ports.api) || !isPort(ports.frontend)) {
+    throw new TypeError('ServiceTable.defaultPorts must specify valid surreal, api and frontend ports');
   }
   if (!Array.isArray(t['services'])) {
     throw new TypeError('ServiceTable.services must be an array');
@@ -102,7 +125,7 @@ export function validateServiceTable(table: unknown): ServiceTable {
 
   return {
     version: t['version'],
-    defaultPorts: t['defaultPorts'] as ServicePorts,
+    defaultPorts: { surreal: ports.surreal, api: ports.api, frontend: ports.frontend },
     services: validatedServices,
   };
 }

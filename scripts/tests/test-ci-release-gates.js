@@ -9,7 +9,7 @@ const path = require('path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const COMPILED_CONTRACT_PATH = path.join(PROJECT_ROOT, 'dist/src/contracts/ci-release-gates.js');
-const REPORT_OUTPUT_DIR = path.join(PROJECT_ROOT, '.artifacts/reports/l8_4');
+const REPORT_OUTPUT_DIR = require('./temp-output')();
 const REPORT_FILE_PATH = path.join(REPORT_OUTPUT_DIR, 'rollback_canary_report.json');
 
 function runTest() {
@@ -107,9 +107,6 @@ function runTest() {
 
   // Step 8: Write Output Deliverable JSON
   console.log('\n--- Step 8: Saving Deliverable Report JSON ---');
-  if (!fs.existsSync(REPORT_OUTPUT_DIR)) {
-    fs.mkdirSync(REPORT_OUTPUT_DIR, { recursive: true });
-  }
   fs.writeFileSync(REPORT_FILE_PATH, JSON.stringify(fullReport, null, 2), 'utf8');
   console.log(`  -> Rollback & canary report saved to: ${REPORT_FILE_PATH}`);
 

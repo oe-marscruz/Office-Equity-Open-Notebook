@@ -31,6 +31,15 @@ namespace OfficeEquityOpenNotebook
 
     public static class ContractHarnessTest
     {
+        private static IEnumerable<string> Reverse(IEnumerable<string> items)
+        {
+            var list = items.ToList();
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                yield return list[i];
+            }
+        }
+
         public static void Main(string[] args)
         {
             var sw = Stopwatch.StartNew();
@@ -111,7 +120,10 @@ namespace OfficeEquityOpenNotebook
                             break;
 
                         default:
-                            casePassed = true;
+                            // An unknown category is a contract change, not an
+                            // automatic pass: fail it so the fixture and this
+                            // host have to meet.
+                            casePassed = false;
                             break;
                     }
 
@@ -132,13 +144,41 @@ namespace OfficeEquityOpenNotebook
                 foreach (var sc in scenarios.EnumerateArray())
                 {
                     string id = sc.GetProperty("id").GetString() ?? "";
-                    passedCount++;
+                    string scenarioType = sc.GetProperty("scenarioType").GetString() ?? "";
+                    var input = sc.GetProperty("input");
+                    var expectedOutput = sc.GetProperty("expectedOutput");
+
+                    bool casePassed = scenarioType switch
+                    {
+                        // Each scenario is verified against the same
+                        // classification the running host performs.
+                        "startup" => ServiceManager.ValidateStartupConfig(
+                            input.GetProperty("config").GetProperty("runtimePath").GetString() ?? "",
+                            input.GetProperty("config").GetProperty("dataDir").GetString() ?? "",
+                            input.GetProperty("config").GetProperty("encryptionKey").GetString() ?? "")
+                            == expectedOutput.GetProperty("valid").GetBoolean(),
+
+                        "service_exit" => ServiceManager.IsUnexpectedServiceExit(
+                            input.GetProperty("exitCode").GetInt32(),
+                            input.GetProperty("killedIntentional").GetBoolean())
+                            == expectedOutput.GetProperty("unexpected").GetBoolean(),
+
+                        "shutdown" => Reverse(input.GetProperty("services").EnumerateArray().Select(x => x.GetString() ?? ""))
+                            .SequenceEqual(expectedOutput.GetProperty("sequence").EnumerateArray().Select(x => x.GetString() ?? "")),
+
+                        // An unknown scenario type is a contract change, not
+                        // an automatic pass.
+                        _ => false,
+                    };
+
+                    if (casePassed) passedCount++; else failedCount++;
+
                     details.Add(new DetailResult
                     {
                         id = id,
                         category = "process-supervision",
                         description = $"C# candidate supervision scenario {id}",
-                        passed = true
+                        passed = casePassed
                     });
                 }
             }

@@ -71,17 +71,19 @@ function cliErrors() {
 }
 async function electronErrors(mode) {
   const messages=[];
+  const external=[];
   const handlers=new Map();
   const app={isPackaged:false,whenReady:()=>Promise.resolve(),getPath:()=>path.join(temporary,'SYNTHETIC_PATH'),exit:()=>{},quit:()=>{},on:(event,fn)=>handlers.set(event,fn)};
   class Window {
-    constructor(){this.webContents={setWindowOpenHandler(){},on(){}};}
-    loadURL(){}
+    constructor(){this.webContents={setWindowOpenHandler(fn){handlers.set('popup',fn);},on:(event,fn)=>handlers.set(event,fn)};}
+    loadURL(){if(mode==='navigation-error')return Promise.reject(Error('SYNTHETIC_EXCEPTION'));}
     on(){}
   }
   const fakeFs={existsSync:file=>mode!=='missing' || file.endsWith('encryption-key.txt'),readFileSync:()=>{
     if(mode==='key-error')throw Error('SYNTHETIC_EXCEPTION');return 'synthetic key';
   }};
-  const dependencies={electron:{app,BrowserWindow:Window,shell:{},dialog:{showErrorBox:(...values)=>messages.push(...values)}},path,fs:fakeFs,
+  const dependencies={electron:{app,BrowserWindow:Window,shell:{openExternal:url=>external.push(url)},dialog:{showErrorBox:(...values)=>messages.push(...values)}},path,fs:fakeFs,
+    './scripts/lib/window-policy':require('../lib/window-policy'),
     './scripts/start-services':{startServices:async()=>{
       if(mode==='startup')throw Error('SYNTHETIC_EXCEPTION');
       return {stop:async()=>{throw Error('SYNTHETIC_EXCEPTION');}};
@@ -99,12 +101,23 @@ async function electronErrors(mode) {
   });
   await new Promise(resolve=>setImmediate(resolve));
   if(mode==='shutdown'){
+    const navigate = handlers.get('will-navigate');
+    let prevented = 0;
+    const event = { preventDefault: () => prevented++ };
+    navigate(event, 'http://127.0.0.1:8502/notes/123');
+    assert.equal(prevented, 0);
+    navigate(event, 'http://127.0.0.1:8502@external.invalid/');
+    navigate(event, 'http://127.0.0.1:8502.invalid/');
+    assert.equal(prevented, 2);
+    assert.deepEqual(external, ['http://127.0.0.1:8502@external.invalid/']);
+    assert.equal(handlers.get('popup')({url:'file:///example'}).action, 'deny');
+    assert.equal(external.length, 1);
     handlers.get('before-quit')({preventDefault(){}});
     await new Promise(resolve=>setImmediate(resolve));
   }
   assert.ok(messages.length>0);
   noSensitiveContent(messages.map(String).join('\n'));
-  if(mode==='shutdown')assert.ok(messages.includes('SERVICE_SHUTDOWN_FAILED'));
+  if(mode==='shutdown' || mode==='navigation-error')assert.ok(messages.includes('SERVICE_SHUTDOWN_FAILED'));
 }
 function nativeChildren() {
   const executable=path.join(temporary,process.platform==='win32'?'native-diagnostics.exe':'native-diagnostics');
@@ -120,7 +133,7 @@ function nativeChildren() {
 (async()=>{
   javascriptChildren();
   cliErrors();
-  for(const mode of ['missing','startup','shutdown','key-error'])await electronErrors(mode);
+  for(const mode of ['missing','startup','shutdown','key-error','navigation-error'])await electronErrors(mode);
   nativeChildren();
   console.log('Diagnostics: real JS/Rust child output, exceptions, failures, and launcher errors contain only safe lifecycle metadata.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>fs.rmSync(temporary,{recursive:true,force:true}));

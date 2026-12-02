@@ -68,6 +68,25 @@ function runTest() {
   }
   console.log('  -> Intentionally corrupted fixture correctly flagged as failure');
 
+  const assert = require('node:assert/strict');
+  const { validateServiceTable, SERVICE_TABLE } = require('../../dist/src/contracts/service-table');
+  const { parseRuntimeManifest } = require('../../dist/src/contracts/runtime-manifest');
+  assert.equal(validateCompatibilityResult({ ...result, details: [] }).valid, false);
+  const manifest = { upstreamCommit: 'upstream', wrapperCommit: 'wrapper', targetArchitecture: 'arm64' };
+  assert.deepEqual(parseRuntimeManifest(manifest), manifest);
+  for (const api of [undefined, '5055', -1, 0, 65536, 1.5]) {
+    assert.throws(() => validateServiceTable({ ...SERVICE_TABLE, defaultPorts: { ...SERVICE_TABLE.defaultPorts, api } }));
+  }
+  for (const readinessPolicy of [[], { type: 'bad' }, { type: 'http', port: '5055' }, { type: 'port', timeoutMs: -1 }]) {
+    assert.throws(() => validateServiceTable({ ...SERVICE_TABLE, services: [{ ...SERVICE_TABLE.services[0], readinessPolicy }] }));
+  }
+  const unsupported = ['port_conflict', 'restart'].map(scenarioType => ({
+    id: scenarioType, name: scenarioType, description: '', scenarioType, input: {}, expectedOutput: {},
+  }));
+  const unrun = runReferenceHarness({ ...fixtures, pureCases: [], supervisionScenarios: unsupported });
+  assert.equal(unrun.failed, 2);
+  assert.ok(unrun.details.every(detail => detail.error.includes('Unsupported supervision scenario')));
+
   // Step 5: Verify Schema Validator Catches Invalid Schema Objects
   const invalidResultObj = { implementation: "test", passed: 10 }; // missing failed, total, suite
   const invalidSchemaCheck = validateCompatibilityResult(invalidResultObj);

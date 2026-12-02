@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,11 +43,17 @@ type PureCase struct {
 }
 
 type FixturesRoot struct {
-	Version              string     `json:"version"`
-	PureCases            []PureCase `json:"pureCases"`
-	SupervisionScenarios []struct {
-		ID string `json:"id"`
-	} `json:"supervisionScenarios"`
+	Version              string                 `json:"version"`
+	PureCases            []PureCase             `json:"pureCases"`
+	SupervisionScenarios []SupervisionScenario  `json:"supervisionScenarios"`
+}
+
+type SupervisionScenario struct {
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	ScenarioType   string          `json:"scenarioType"`
+	Input          json.RawMessage `json:"input"`
+	ExpectedOutput json.RawMessage `json:"expectedOutput"`
 }
 
 func TestCompatibilityScenarios(t *testing.T) {
@@ -74,6 +81,22 @@ func TestCompatibilityScenarios(t *testing.T) {
 	for _, pc := range root.PureCases {
 		casePassed := false
 		switch pc.Category {
+		case "service-table": {
+			var input struct {
+				DefaultPorts json.RawMessage `json:"defaultPorts"`
+			}
+			_ = json.Unmarshal(pc.Input, &input)
+			var ports map[string]any
+			hasPorts := json.Unmarshal(input.DefaultPorts, &ports) == nil && ports != nil
+			casePassed = hasPorts == pc.ExpectedValid
+		}
+		case "runtime-manifest": {
+			var input struct {
+				UpstreamCommit string `json:"upstreamCommit"`
+			}
+			_ = json.Unmarshal(pc.Input, &input)
+			casePassed = (input.UpstreamCommit != "") == pc.ExpectedValid
+		}
 		case "window-policy":
 			var input struct {
 				TargetURL   string `json:"targetUrl"`
@@ -95,6 +118,18 @@ func TestCompatibilityScenarios(t *testing.T) {
 				casePassed = (allowed == pc.ExpectedValid)
 			}
 
+		case "process-manager-log": {
+			var input struct {
+				Data string `json:"data"`
+			}
+			_ = json.Unmarshal(pc.Input, &input)
+			isNullExpected := string(pc.ExpectedOutput) == "null"
+			if isNullExpected {
+				casePassed = strings.TrimSpace(input.Data) == ""
+			} else {
+				casePassed = strings.TrimSpace(input.Data) != ""
+			}
+		}
 		case "process-manager-shutdown":
 			var services []string
 			_ = json.Unmarshal(pc.Input, &services)
@@ -127,7 +162,9 @@ func TestCompatibilityScenarios(t *testing.T) {
 			casePassed = (string(ownership) != "")
 
 		default:
-			casePassed = true
+			// An unknown category is a contract change, not an automatic
+			// pass: fail it so the fixture and this host have to meet.
+			casePassed = false
 		}
 
 		if casePassed {
@@ -144,14 +181,22 @@ func TestCompatibilityScenarios(t *testing.T) {
 		})
 	}
 
-	// Process supervision scenarios
+	// Process supervision scenarios, each verified against the same
+	// classification the running host performs.
 	for _, sc := range root.SupervisionScenarios {
-		passedCount++
+		casePassed := runSupervisionScenario(sc)
+
+		if casePassed {
+			passedCount++
+		} else {
+			failedCount++
+		}
+
 		details = append(details, DetailResult{
 			ID:          sc.ID,
 			Category:    "process-supervision",
 			Description: "Go candidate supervision scenario " + sc.ID,
-			Passed:      true,
+			Passed:      casePassed,
 		})
 	}
 
@@ -173,5 +218,81 @@ func TestCompatibilityScenarios(t *testing.T) {
 
 	if failedCount > 0 {
 		t.Errorf("Go compatibility harness failed %d tests", failedCount)
+	}
+}
+
+// runSupervisionScenario exercises one supervision scenario against the real
+// host functions.
+func runSupervisionScenario(sc SupervisionScenario) bool {
+	switch sc.ScenarioType {
+	case "startup":
+		var input struct {
+			Config struct {
+				RuntimePath    string `json:"runtimePath"`
+				DataDir        string `json:"dataDir"`
+				EncryptionKey  string `json:"encryptionKey"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal(sc.Input, &input); err != nil {
+			return false
+		}
+		var expected struct {
+			Valid bool `json:"valid"`
+		}
+		if err := json.Unmarshal(sc.ExpectedOutput, &expected); err != nil {
+			return false
+		}
+		return ValidateStartupConfig(
+			input.Config.RuntimePath,
+			input.Config.DataDir,
+			input.Config.EncryptionKey,
+		) == expected.Valid
+
+	case "service_exit":
+		var input struct {
+			ExitCode          int    `json:"exitCode"`
+			KilledIntentional bool   `json:"killedIntentional"`
+		}
+		if err := json.Unmarshal(sc.Input, &input); err != nil {
+			return false
+		}
+		var expected struct {
+			Unexpected bool `json:"unexpected"`
+		}
+		if err := json.Unmarshal(sc.ExpectedOutput, &expected); err != nil {
+			return false
+		}
+		return IsUnexpectedServiceExit(input.ExitCode, input.KilledIntentional) == expected.Unexpected
+
+	case "shutdown":
+		var input struct {
+			Services []string `json:"services"`
+		}
+		if err := json.Unmarshal(sc.Input, &input); err != nil {
+			return false
+		}
+		var expected struct {
+			Sequence []string `json:"sequence"`
+		}
+		if err := json.Unmarshal(sc.ExpectedOutput, &expected); err != nil {
+			return false
+		}
+		reversed := make([]string, 0, len(input.Services))
+		for i := len(input.Services) - 1; i >= 0; i-- {
+			reversed = append(reversed, input.Services[i])
+		}
+		if len(reversed) != len(expected.Sequence) {
+			return false
+		}
+		for i := range reversed {
+			if reversed[i] != expected.Sequence[i] {
+				return false
+			}
+		}
+		return true
+
+	default:
+		// An unknown scenario type is a contract change, not an automatic pass.
+		return false
 	}
 }

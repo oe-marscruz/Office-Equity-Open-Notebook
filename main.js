@@ -17,6 +17,8 @@ const {
   resolveDatabaseCredentials,
 } = require('./scripts/lib/credentials');
 
+const { evaluateNavigationPolicy } = require('./scripts/lib/window-policy');
+
 const FRONTEND_URL = 'http://127.0.0.1:8502';
 
 function resolveRuntimePath() {
@@ -36,7 +38,7 @@ async function stopServices() {
   if (services) {
     try {
       await services.stop();
-    } catch (err) {
+    } catch (_) {
       console.error('SERVICE_SHUTDOWN_FAILED');
     }
   }
@@ -130,28 +132,23 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadURL(FRONTEND_URL);
-
-  // Open external links in the system browser, not inside the app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
-    }
+    const decision = evaluateNavigationPolicy(url, FRONTEND_URL);
+    if (decision.action !== 'deny') shell.openExternal(decision.targetUrl);
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(FRONTEND_URL)) {
-      event.preventDefault();
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        shell.openExternal(url);
-      }
-    }
+    const decision = evaluateNavigationPolicy(url, FRONTEND_URL);
+    if (decision.action === 'allow') return;
+    event.preventDefault();
+    if (decision.action === 'external') shell.openExternal(decision.targetUrl);
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+  return mainWindow.loadURL(FRONTEND_URL);
 }
 
 app.whenReady().then(async () => {
@@ -163,8 +160,7 @@ app.whenReady().then(async () => {
     path.join(runtimePath, 'backend', 'open_notebook'),
     path.join(runtimePath, 'frontend', 'static'),
   ];
-  const missing = required.filter((p) => !fs.existsSync(p));
-  if (missing.length > 0) {
+  if (required.some((file) => !fs.existsSync(file))) {
     showErrorAndExit(
       'Office of Equity Open Notebook — runtime not found',
       'The bundled runtime is incomplete. Please re-run `npm run prepare:runtime` and rebuild the app.'
@@ -194,13 +190,14 @@ app.whenReady().then(async () => {
       credentials,
       waitReady: true,
     });
-  } catch (err) {
+  } catch (_) {
     showErrorAndExit('Office of Equity Open Notebook — failed to start', 'SERVICE_STARTUP_FAILED: Review the service lifecycle diagnostics.');
     return;
   }
 
-  createWindow();
-}).catch(() => {
+  await createWindow();
+}).catch(async () => {
+  await stopServices();
   showErrorAndExit('Office of Equity Open Notebook - failed to start', 'SERVICE_STARTUP_FAILED: Review the service lifecycle diagnostics.');
 });
 

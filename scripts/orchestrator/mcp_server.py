@@ -125,42 +125,15 @@ def handle_request(req):
     elif method == "tools/call":
         tool_name = params.get("name")
         if tool_name == "antigravity_get_active_task":
-            res = get_active_task()
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {"type": "text", "text": json.dumps(res, indent=2)}
-                    ]
-                }
-            }
+            tool_text = json.dumps(get_active_task(), indent=2)
         elif tool_name == "antigravity_run_mechanical_verification":
-            res = run_verification()
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {"type": "text", "text": json.dumps(res, indent=2)}
-                    ]
-                }
-            }
+            tool_text = json.dumps(run_verification(), indent=2)
         elif tool_name == "antigravity_get_status":
             state_file = os.path.join(PROJECT_ROOT, "docs/modernization/state/CURRENT.md")
-            status_text = "No state file found."
+            tool_text = "No state file found."
             if os.path.exists(state_file):
                 with open(state_file, "r", encoding="utf-8") as f:
-                    status_text = f.read()
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {"type": "text", "text": status_text}
-                    ]
-                }
-            }
+                    tool_text = f.read()
         else:
             return {
                 "jsonrpc": "2.0",
@@ -170,6 +143,11 @@ def handle_request(req):
                     "message": f"Tool '{tool_name}' not found"
                 }
             }
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"content": [{"type": "text", "text": tool_text}]},
+        }
 
     elif method == "ping":
         return {

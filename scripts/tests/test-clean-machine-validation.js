@@ -19,10 +19,7 @@ if (!fs.existsSync(contractsPath)) {
 
 const {
   SUPPORTED_WINDOWS_ENVIRONMENTS,
-  validateInstallPaths,
-  validatePrerequisites,
-  validateLegacyUpgrade,
-  validateProcessCleanup,
+  plannedInstallPaths,
   generateInstallerHashes,
   generateCleanMachineReport,
 } = require(contractsPath);
@@ -40,7 +37,7 @@ function runTests() {
 
   // Test 2: Installation Path Edge Cases
   console.log('\nTest 2: Installation Path Edge Cases');
-  const pathCases = validateInstallPaths();
+  const pathCases = plannedInstallPaths();
   assert.strictEqual(pathCases.length, 4, 'Must evaluate 4 path edge cases');
 
   const spacesCase = pathCases.find((c) => c.id === 'custom_program_files_spaces');
@@ -53,57 +50,22 @@ function runTests() {
   assert.ok(driveCase && driveCase.isCustomDrive, 'Non-default drive case must be present and flagged');
   console.log('✓ Install path edge cases verified.');
 
-  // Test 3: Prerequisite Recovery Messaging
-  console.log('\nTest 3: Prerequisite Recovery Messaging');
-  const win10Config = SUPPORTED_WINDOWS_ENVIRONMENTS.win10_x64_clean;
-  const prereqs = validatePrerequisites(win10Config);
-  assert.strictEqual(prereqs.length, 4, 'Must evaluate 4 prerequisites');
-
-  const wvPrereq = prereqs.find((p) => p.prerequisiteId === 'webview2');
-  assert.ok(wvPrereq && !wvPrereq.presentInEnvironment, 'WebView2 must be missing in clean Win10');
-  assert.ok(wvPrereq.gracefulFallbackPassed, 'WebView2 fallback check must pass');
-  console.log('✓ Prerequisite recovery messaging verified.');
-
-  // Test 4: Legacy Upgrade Path Simulation
-  console.log('\nTest 4: Legacy Upgrade Path');
-  const upgrade = validateLegacyUpgrade();
-  assert.strictEqual(upgrade.sourceVersion, 'v0.9.5-electron');
-  assert.strictEqual(upgrade.targetVersion, 'v1.0.0-tauri');
-  assert.strictEqual(upgrade.userDataPreserved, true, 'User data must be preserved');
-  assert.strictEqual(upgrade.legacyFilesCleaned, true, 'Legacy files must be cleaned');
-  assert.strictEqual(upgrade.passed, true);
-  console.log('✓ Legacy upgrade path verified.');
-
-  // Test 5: Process and Service Containment
-  console.log('\nTest 5: Zero Orphan Process Cleanup');
-  const shutdownCleanup = validateProcessCleanup('after_shutdown');
-  assert.strictEqual(shutdownCleanup.zeroOrphansVerified, true);
-  assert.strictEqual(shutdownCleanup.activeProcessesFound.length, 0);
-
-  const uninstallCleanup = validateProcessCleanup('after_uninstall');
-  assert.strictEqual(uninstallCleanup.zeroOrphansVerified, true);
-  assert.strictEqual(uninstallCleanup.orphanServicesFound.length, 0);
-  console.log('✓ Zero orphan process cleanup verified.');
-
-  // Test 6: Installer Cryptographic Hashes
-  console.log('\nTest 6: Installer Cryptographic Checksums');
-  const hashes = generateInstallerHashes();
-  assert.strictEqual(hashes.length, 4, 'Must produce hashes for 4 installer artifacts');
-  for (const h of hashes) {
-    assert.ok(h.sha256 && h.sha256.length === 64, 'SHA-256 hash must be 64 characters hex');
-    assert.ok(h.md5 && h.md5.length === 32, 'MD5 hash must be 32 characters hex');
-  }
-  console.log('✓ Installer cryptographic checksums verified.');
-
-  // Test 7: Master Report Generation
-  console.log('\nTest 7: Clean Machine Validation Report Generation');
   const report = generateCleanMachineReport();
-  assert.strictEqual(report.packet, 'L5.3');
-  assert.strictEqual(report.allPassed, true);
-  assert.strictEqual(report.preferredVariantId, 'core_minimal_nsis_addon');
-  console.log('✓ Clean Machine validation report generation verified.');
+  assert.strictEqual(report.status, 'not-run');
+  assert.strictEqual(report.allPassed, false);
+  assert.deepStrictEqual(report.environmentsEvaluated, {});
+  assert.deepStrictEqual(report.installerHashes, []);
+  assert.strictEqual(report.upgradeValidation, null);
+  assert.strictEqual(report.processCleanup, null);
+  assert.ok(pathCases.every(testCase => !('passed' in testCase)));
 
-  console.log('\n✅ All Clean Machine Validation contract tests PASSED!');
+  const artifact = { variantId: 'portable_zip_per_user', artifactName: 'fixture.zip',
+    buildProvenance: 'test', bytes: Buffer.from('abc') };
+  const [hash] = generateInstallerHashes([artifact]);
+  assert.strictEqual(hash.fileSizeBytes, 3);
+  assert.strictEqual(hash.sha256, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.strictEqual(hash.md5, '900150983cd24fb0d6963f7d28e17f72');
+  assert.deepStrictEqual(generateCleanMachineReport([artifact]).installerHashes, [hash]);
 }
 
 runTests();

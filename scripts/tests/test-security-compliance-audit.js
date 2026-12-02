@@ -73,8 +73,7 @@ const failedFixtures = {
 assert.equal(validateSecurityComplianceAuditReport(failedFixtures).valid, true);
 assert.equal(failedFixtures.verdict.fullyCompliant, false);
 
-const reportPath = path.resolve(__dirname, '../../.artifacts/reports/l8_2/security_and_compliance_audit.json');
-fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+const reportPath = path.join(require('./temp-output')(), 'security_and_compliance_audit.json');
 fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8');
 console.log('L8.2: synthetic redaction checks passed; unsupported compliance claims rejected.');
 console.log('Production controls, dependency scans, licenses, and cloud configuration remain unverified.');

@@ -67,14 +67,15 @@ func (p *ProxyServer) Start() error {
 		}
 	}
 
-	p.server = &http.Server{
+	server := &http.Server{
 		Addr:    p.ListenAddress,
 		Handler: mux,
 	}
 
+	p.server = server
 	go func() {
-		fmt.Printf("Proxy server running on http://%s\n", p.ListenAddress)
-		if err := p.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		fmt.Printf("Proxy server running on http://%s\n", server.Addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Printf("Proxy server error: %v\n", err)
 		}
 	}()

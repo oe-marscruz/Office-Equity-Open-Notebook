@@ -12,13 +12,11 @@ const fs = require('fs');
 const path = require('path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const OUTPUT_DIR = path.join(PROJECT_ROOT, '.artifacts/static-client-poc');
-
-function buildStaticClientPoc() {
+function buildStaticClientPoc(outputDir = path.join(PROJECT_ROOT, '.artifacts/static-client-poc')) {
   console.log('=== Building Parallel Static/Client Frontend Proof of Concept ===');
 
-  if (!fs.existsSync(OUTPUT_DIR)) {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  if (!fs.existsSync(outputDir)) {
+    fs.mkdirSync(outputDir, { recursive: true });
   }
 
   // 1. Generate client-safe runtime config script
@@ -40,7 +38,7 @@ window.__CONFIG__ = {
   isStaticExport: true
 };
 `;
-  fs.writeFileSync(path.join(OUTPUT_DIR, 'env-config.js'), envConfig, 'utf8');
+  fs.writeFileSync(path.join(outputDir, 'env-config.js'), envConfig, 'utf8');
 
   // 2. Generate static HTML entry shell
   const indexHtml = `<!DOCTYPE html>
@@ -61,7 +59,7 @@ window.__CONFIG__ = {
 </body>
 </html>
 `;
-  fs.writeFileSync(path.join(OUTPUT_DIR, 'index.html'), indexHtml, 'utf8');
+  fs.writeFileSync(path.join(outputDir, 'index.html'), indexHtml, 'utf8');
 
   // 3. Generate SPA fallback rules manifest
   const spaFallbackRules = {
@@ -78,7 +76,7 @@ window.__CONFIG__ = {
     ]
   };
   fs.writeFileSync(
-    path.join(OUTPUT_DIR, 'spa-fallback.json'),
+    path.join(outputDir, 'spa-fallback.json'),
     JSON.stringify(spaFallbackRules, null, 2),
     'utf8'
   );
@@ -97,7 +95,7 @@ window.__CONFIG__ = {
 </body>
 </html>
 `;
-    fs.writeFileSync(path.join(OUTPUT_DIR, `${page}.html`), pageHtml, 'utf8');
+    fs.writeFileSync(path.join(outputDir, `${page}.html`), pageHtml, 'utf8');
   }
 
   // 5. Generate build manifest
@@ -115,12 +113,12 @@ window.__CONFIG__ = {
     nextStandaloneIntact: true
   };
   fs.writeFileSync(
-    path.join(OUTPUT_DIR, 'build-manifest.json'),
+    path.join(outputDir, 'build-manifest.json'),
     JSON.stringify(manifest, null, 2),
     'utf8'
   );
 
-  console.log(`✓ Static/client POC successfully built at: ${OUTPUT_DIR}`);
+  console.log(`✓ Static/client POC successfully built at: ${outputDir}`);
   return manifest;
 }
 

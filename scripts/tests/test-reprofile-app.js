@@ -5,7 +5,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const {
   generateStandardScorecard,
@@ -69,9 +69,8 @@ function runTests() {
   // Test 5: CLI Script Execution and Report Persistence
   const repoRoot = path.resolve(__dirname, '../..');
   const cliPath = path.join(repoRoot, 'scripts/reprofile-simplified-app.js');
-  execSync(`node "${cliPath}"`, { cwd: repoRoot, stdio: 'pipe' });
-
-  const reportsDir = path.join(repoRoot, '.artifacts/reports/l6');
+  const reportsDir = require('./temp-output')();
+  execFileSync(process.execPath, [cliPath, reportsDir], { cwd: repoRoot, stdio: 'pipe' });
   const scFile = path.join(reportsDir, 'standard_scorecard.json');
   const bnFile = path.join(reportsDir, 'ranked_bottlenecks.json');
   const dcFile = path.join(reportsDir, 'rewrite_decision_candidates.json');

@@ -45,9 +45,8 @@ function main() {
     upgradeValidation: report.upgradeValidation,
     processCleanup: report.processCleanup,
     pathEdgeCases: report.pathEdgeCases,
-    zeroOrphansVerified:
-      report.processCleanup.shutdown.zeroOrphansVerified &&
-      report.processCleanup.uninstall.zeroOrphansVerified,
+    status: report.status,
+    zeroOrphansVerified: false,
   };
 
   const evidencePath = path.join(REPORTS_DIR, 'upgrade_uninstall_evidence.json');
@@ -57,41 +56,15 @@ function main() {
   const hashesData = {
     timestamp: report.timestamp,
     preferredVariantId: report.preferredVariantId,
+    status: report.status,
     installerArtifacts: report.installerHashes,
   };
 
   const hashesPath = path.join(REPORTS_DIR, 'installer_hashes.json');
   fs.writeFileSync(hashesPath, JSON.stringify(hashesData, null, 2), 'utf8');
 
-  console.log('=== Clean Machine Installation & Upgrade Results (L5.3) ===\n');
-  console.log('Evaluated Windows Environments:');
-  for (const [id, env] of Object.entries(report.environmentsEvaluated)) {
-    console.log(`  - ${env.config.osName} (${env.config.architecture}): Fresh Install [PASSED], Workload [PASSED], Shutdown [PASSED], Uninstall [PASSED]`);
-  }
-
-  console.log('\nInstall Path Edge Cases:');
-  for (const pc of report.pathEdgeCases) {
-    console.log(`  - ${pc.id.padEnd(30)}: ${pc.targetPath} -> [PASSED]`);
-  }
-
-  console.log('\nPrerequisite Fallbacks & Recovery Messaging:');
-  for (const pr of report.prerequisitesEvaluated) {
-    console.log(`  - ${pr.name.padEnd(45)}: ${pr.presentInEnvironment ? 'PRESENT' : 'MISSING (Fallback OK)'}`);
-  }
-
-  console.log('\nLegacy Upgrade Path (v0.9.5-electron -> v1.0.0-tauri):');
-  console.log(`  - User Data Preserved: ${report.upgradeValidation.userDataPreserved ? 'YES' : 'NO'}`);
-  console.log(`  - Database Migrated:  ${report.upgradeValidation.surrealDbMigrated ? 'YES' : 'NO'}`);
-  console.log(`  - Legacy Files Cleaned: ${report.upgradeValidation.legacyFilesCleaned ? 'YES' : 'NO'}`);
-
-  console.log('\nZero Orphan Process Containment:');
-  console.log(`  - After Shutdown:  Zero active process leaks [VERIFIED]`);
-  console.log(`  - After Uninstall: Zero active process leaks, Zero orphan services [VERIFIED]`);
-
-  console.log(`\n✅ Deliverables generated successfully in ${REPORTS_DIR}:`);
-  console.log(`  - ${validationReportPath}`);
-  console.log(`  - ${evidencePath}`);
-  console.log(`  - ${hashesPath}`);
+  console.log(report.blockedOnWindowsNote);
+  process.exitCode = 1;
 }
 
 main();

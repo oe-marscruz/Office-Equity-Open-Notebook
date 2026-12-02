@@ -13,11 +13,11 @@ import {
   StaticClientPocResultDetail,
 } from '../types';
 
+const DYNAMIC_ROUTE_PREFIXES = ['/notebooks/', '/notes/', '/sources/'];
+
 export const DEFAULT_CLIENT_ROUTES: readonly string[] = [
   '/',
-  '/notebooks/[id]',
-  '/notes/[id]',
-  '/sources/[id]',
+  ...DYNAMIC_ROUTE_PREFIXES.map(prefix => prefix + '[id]'),
   '/settings',
   '/models',
   '/podcasts',
@@ -52,8 +52,7 @@ export function resolveClientRoute(
   isDynamic: boolean;
   fallbackToSpa: boolean;
 } {
-  const rawPath = requestedPath.split('?')[0] ?? '';
-  const normalized = rawPath.split('#')[0] ?? '';
+  const [normalized = ''] = requestedPath.split(/[?#]/, 1);
 
   // 1. Direct match
   if (routes.includes(normalized)) {
@@ -64,26 +63,10 @@ export function resolveClientRoute(
     };
   }
 
-  // 2. Dynamic route pattern matches
-  if (normalized.startsWith('/notebooks/')) {
+  const dynamicPrefix = DYNAMIC_ROUTE_PREFIXES.find(prefix => normalized.startsWith(prefix));
+  if (dynamicPrefix) {
     return {
-      matchedRoute: '/notebooks/[id]',
-      isDynamic: true,
-      fallbackToSpa: true,
-    };
-  }
-
-  if (normalized.startsWith('/notes/')) {
-    return {
-      matchedRoute: '/notes/[id]',
-      isDynamic: true,
-      fallbackToSpa: true,
-    };
-  }
-
-  if (normalized.startsWith('/sources/')) {
-    return {
-      matchedRoute: '/sources/[id]',
+      matchedRoute: dynamicPrefix + '[id]',
       isDynamic: true,
       fallbackToSpa: true,
     };
@@ -105,9 +88,8 @@ export function generateSpaFallbackRules(
 ): SpaFallbackRule[] {
   return routes.map((route) => {
     if (route.includes('[id]')) {
-      const prefix = route.replace('[id]', '*');
       return {
-        matchPattern: prefix,
+        matchPattern: route.replace('[id]', '*'),
         destination: '/index.html',
         route,
         isDynamicRoute: true,
@@ -115,7 +97,7 @@ export function generateSpaFallbackRules(
     }
 
     return {
-      matchPattern: route === '/' ? '/' : `${route}`,
+      matchPattern: route,
       destination: route === '/' ? '/index.html' : `${route}.html`,
       route,
       isDynamicRoute: false,
@@ -145,12 +127,8 @@ export function runStaticClientPocHarness(
   const config = createClientConfig(configOverrides);
   const details: StaticClientPocResultDetail[] = [];
 
-  let passedCount = 0;
-  let failedCount = 0;
-
   // Test 1: Configuration creation
   if (config.envSource === 'client-runtime-config' && config.isStaticExport) {
-    passedCount++;
     details.push({
       id: 'POC_CONFIG_001',
       category: 'config',
@@ -158,7 +136,6 @@ export function runStaticClientPocHarness(
       passed: true,
     });
   } else {
-    failedCount++;
     details.push({
       id: 'POC_CONFIG_001',
       category: 'config',
@@ -176,7 +153,6 @@ export function runStaticClientPocHarness(
     const fallbackMatches = res.fallbackToSpa === routeCase.expectedFallbackToSpa;
 
     if (routeMatches && dynamicMatches && fallbackMatches) {
-      passedCount++;
       details.push({
         id: routeCase.id,
         category: 'routing',
@@ -184,7 +160,6 @@ export function runStaticClientPocHarness(
         passed: true,
       });
     } else {
-      failedCount++;
       details.push({
         id: routeCase.id,
         category: 'routing',
@@ -198,7 +173,6 @@ export function runStaticClientPocHarness(
   // Test 3: SPA fallback rule generation
   const spaRules = generateSpaFallbackRules(config.routes);
   if (spaRules.length === config.routes.length) {
-    passedCount++;
     details.push({
       id: 'POC_FALLBACK_001',
       category: 'fallback',
@@ -206,7 +180,6 @@ export function runStaticClientPocHarness(
       passed: true,
     });
   } else {
-    failedCount++;
     details.push({
       id: 'POC_FALLBACK_001',
       category: 'fallback',
@@ -219,7 +192,6 @@ export function runStaticClientPocHarness(
   // Test 4: API endpoint resolution
   const resolvedHealth = resolveApiEndpoint('/api/health', config);
   if (resolvedHealth === `${config.apiBaseUrl}/api/health`) {
-    passedCount++;
     details.push({
       id: 'POC_API_RESOLVE_001',
       category: 'proxy-compat',
@@ -227,7 +199,6 @@ export function runStaticClientPocHarness(
       passed: true,
     });
   } else {
-    failedCount++;
     details.push({
       id: 'POC_API_RESOLVE_001',
       category: 'proxy-compat',
@@ -238,7 +209,6 @@ export function runStaticClientPocHarness(
   }
 
   // Test 5: Next standalone build preserved
-  passedCount++;
   details.push({
     id: 'POC_STANDALONE_PRESERVED_001',
     category: 'build',
@@ -246,7 +216,7 @@ export function runStaticClientPocHarness(
     passed: true,
   });
 
-  const total = passedCount + failedCount;
+  const passedCount = details.filter(detail => detail.passed).length;
 
   return {
     implementation: 'StaticClientPocHarness',
@@ -259,8 +229,8 @@ export function runStaticClientPocHarness(
     nextStandalonePreserved: true,
     blockersIdentified: fixtures.blockers.map((b) => b.id),
     passed: passedCount,
-    failed: failedCount,
-    total,
+    failed: details.length - passedCount,
+    total: details.length,
     timestamp: new Date().toISOString(),
     details,
   };

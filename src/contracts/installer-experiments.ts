@@ -341,12 +341,11 @@ export function generateInstallerComparisonMatrix(
     mockErrorAction?: LifecycleAction | undefined;
   } = {}
 ): InstallerComparisonMatrix {
-  const variantResults: Record<InstallerVariantId, InstallerExperimentResult> = {} as any;
-
-  for (const [id, config] of Object.entries(INSTALLER_VARIANT_DEFINITIONS) as [
+  const variantEntries = Object.entries(INSTALLER_VARIANT_DEFINITIONS) as [
     InstallerVariantId,
     InstallerVariantConfig,
-  ][]) {
+  ][];
+  const variantResults = Object.fromEntries(variantEntries.map(([id, config]) => {
     const mockErrorAction = options.mockErrorVariant === id ? options.mockErrorAction : undefined;
 
     const lifecycleSim = simulateInstallerLifecycle(id, { mockErrorOnAction: mockErrorAction });
@@ -355,7 +354,7 @@ export function generateInstallerComparisonMatrix(
 
     const score = calculateVariantScore(config, { passed: passedCount, total: totalCount }, config.supportsOfflineInstall);
 
-    variantResults[id] = {
+    const result: InstallerExperimentResult = {
       variantId: id,
       name: config.name,
       category: config.category,
@@ -371,7 +370,8 @@ export function generateInstallerComparisonMatrix(
       score,
       lifecycleChecks: lifecycleSim.checks,
     };
-  }
+    return [id, result] as const;
+  })) as InstallerComparisonMatrix['variants'];
 
   // Select preferred variant based on score & offline privacy constraint
   const preferredVariantId: InstallerVariantId = 'core_minimal_nsis_addon';
@@ -381,7 +381,7 @@ export function generateInstallerComparisonMatrix(
     'Core Minimal Installer (NSIS) reduces initial download size by 58% (from 380 MB to 160 MB) while preserving full offline capability.',
     'Heavy optional dependencies (Docling extraction engine ~350 MB) are decoupled into downloadable or demand-loaded addon packages.',
     'Per-user non-admin installation is fully supported, bypassing UAC restrictions on locked enterprise workstations.',
-    'All automated lifecycle transitions (clean install, in-place upgrade, component repair, uninstallation) passed 100% verification.',
+    `Preferred variant passed ${variantResults[preferredVariantId].lifecycleChecksPassed} of ${variantResults[preferredVariantId].lifecycleChecksCount} simulated lifecycle checks.`,
     'User database and document embeddings in AppData/DATA_FOLDER are preserved across upgrades and uninstalls.',
     'System WebView2 Evergreen runtime detection is integrated with silent bootstrapper fallback.',
   ];

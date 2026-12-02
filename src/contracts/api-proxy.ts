@@ -15,6 +15,8 @@ import {
   ApiProxyCompatibilityResult,
 } from '../types';
 
+export { validateCompatibilityReport as validateApiProxyResult } from './compatibility-result';
+
 /**
  * Validates whether an API proxy call matches the expected response signature.
  */
@@ -147,8 +149,6 @@ export function runApiProxyHarness(
 ): ApiProxyCompatibilityResult {
   const startTime = Date.now();
   const details: ApiProxyTestResultDetail[] = [];
-  let passedCount = 0;
-  let failedCount = 0;
 
   // 1. Evaluate Proxied API Cases
   for (const tc of fixtures.proxyCases) {
@@ -170,7 +170,6 @@ export function runApiProxyHarness(
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: tc.id,
       category: 'proxy',
@@ -200,7 +199,6 @@ export function runApiProxyHarness(
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: uc.id,
       category: 'upload',
@@ -242,7 +240,6 @@ export function runApiProxyHarness(
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: sc.id,
       category: 'sse',
@@ -252,6 +249,7 @@ export function runApiProxyHarness(
     });
   }
 
+  const passedCount = details.filter(detail => detail.passed).length;
   const durationMs = Date.now() - startTime;
 
   return {
@@ -259,45 +257,10 @@ export function runApiProxyHarness(
     suite: 'api-proxy-compatibility-v1',
     version: fixtures.version || '1.0.0',
     passed: passedCount,
-    failed: failedCount,
-    total: passedCount + failedCount,
+    failed: details.length - passedCount,
+    total: details.length,
     durationMs,
     timestamp: new Date().toISOString(),
     details,
-  };
-}
-
-/**
- * Validates whether an object matches the ApiProxyCompatibilityResult schema.
- */
-export function validateApiProxyResult(data: unknown): { valid: boolean; errors: string[] } {
-  const errors: string[] = [];
-  if (typeof data !== 'object' || data === null) {
-    return { valid: false, errors: ['Result must be a non-null object'] };
-  }
-
-  const obj = data as Record<string, unknown>;
-  if (typeof obj['implementation'] !== 'string' || !obj['implementation']) {
-    errors.push('Missing or invalid implementation field');
-  }
-  if (typeof obj['suite'] !== 'string' || !obj['suite']) {
-    errors.push('Missing or invalid suite field');
-  }
-  if (typeof obj['passed'] !== 'number' || obj['passed'] < 0) {
-    errors.push('Missing or invalid passed count');
-  }
-  if (typeof obj['failed'] !== 'number' || obj['failed'] < 0) {
-    errors.push('Missing or invalid failed count');
-  }
-  if (typeof obj['total'] !== 'number' || obj['total'] !== (obj['passed'] as number) + (obj['failed'] as number)) {
-    errors.push('total count must equal passed + failed');
-  }
-  if (!Array.isArray(obj['details'])) {
-    errors.push('details must be an array');
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
   };
 }

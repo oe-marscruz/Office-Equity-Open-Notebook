@@ -2,25 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace OfficeEquityOpenNotebook
 {
-    public class ServiceConfig
-    {
-        public string Name { get; set; } = string.Empty;
-        public string Executable { get; set; } = string.Empty;
-        public List<string> Args { get; set; } = new();
-        public string Cwd { get; set; } = string.Empty;
-        public Dictionary<string, string> Env { get; set; } = new();
-        public int ReadinessPort { get; set; }
-        public bool Critical { get; set; } = true;
-        public int TimeoutSec { get; set; } = 30;
-    }
-
     public class RunningService
     {
         public ServiceConfig Config { get; }
@@ -41,6 +30,31 @@ namespace OfficeEquityOpenNotebook
 
         private readonly List<RunningService> _services = new();
         private readonly object _lock = new();
+
+        /// <summary>
+        /// Reports whether the fields needed to launch the supervised
+        /// services are present, failing fast on any empty one.
+        /// </summary>
+        public static bool ValidateStartupConfig(string runtimePath, string dataDir, string encryptionKey)
+        {
+            return !string.IsNullOrEmpty(runtimePath)
+                && !string.IsNullOrEmpty(dataDir)
+                && !string.IsNullOrEmpty(encryptionKey);
+        }
+
+        /// <summary>
+        /// Classifies a supervised child's exit. An intentionally killed
+        /// service is expected whatever code or signal it reports; any other
+        /// non-zero exit is a crash the supervisor must report.
+        /// </summary>
+        public static bool IsUnexpectedServiceExit(int exitCode, bool killedIntentional)
+        {
+            if (killedIntentional)
+            {
+                return false;
+            }
+            return exitCode != 0;
+        }
 
         public ServiceManager(string runtimePath, string dataDir, string logDir)
         {
@@ -122,19 +136,10 @@ namespace OfficeEquityOpenNotebook
                 _services.Clear();
             }
 
-            string backendPath = Path.Combine(RuntimePath, "backend");
-            string surrealDbFile = Path.Combine(DataDir, "surrealdb", "mydatabase.db");
-            Directory.CreateDirectory(Path.GetDirectoryName(surrealDbFile)!);
+            string datastoreDir = Path.Combine(DataDir, Credentials.DatabaseDirname);
+            Directory.CreateDirectory(datastoreDir);
+            string datastorePath = Path.Combine(datastoreDir, Credentials.DatabaseFilename);
 
-            // Resolve the per-install database credentials and the provider-API-key
-            // encryption key. The credentials travel through the child environment
-            // rather than the command line so they never appear in a process listing.
-            //
-            // ResolveDatabaseCredentials throws rather than falling back to the
-            // legacy root password: a datastore without a secrets file needs an
-            // explicit migration, and a damaged file may still hold the only copy
-            // of the password the datastore accepts. Starting anyway would either
-            // silently use a publicly known password or overwrite that copy.
             DatabaseCredentials credentials = Credentials.ResolveDatabaseCredentials(DataDir);
             if (credentials.Source == CredentialSource.LegacyUnmigrated)
             {
@@ -146,67 +151,7 @@ namespace OfficeEquityOpenNotebook
             CredentialEnvironment credentialEnv = Credentials.BuildCredentialEnvironment(credentials);
             string encryptionKey = Credentials.EnsureEncryptionKey(DataDir);
 
-            var backendEnv = new Dictionary<string, string>
-            {
-                ["OPEN_NOTEBOOK_ENCRYPTION_KEY"] = encryptionKey,
-                ["SURREAL_URL"] = "ws://127.0.0.1:8000/rpc",
-                ["SURREAL_NAMESPACE"] = "open_notebook",
-                ["SURREAL_DATABASE"] = "open_notebook",
-            };
-            foreach (var pair in credentialEnv.AsPairs())
-            {
-                backendEnv[pair.Key] = pair.Value;
-            }
-
-            var configs = new List<ServiceConfig>
-            {
-                new ServiceConfig
-                {
-                    Name = "surrealdb",
-                    Executable = Path.Combine(RuntimePath, "surreal", "surreal.exe"),
-                    Args = new List<string> { "start", "--log", "info", "--bind", "127.0.0.1:8000", $"rocksdb:{surrealDbFile}" },
-                    Cwd = RuntimePath,
-                    Env = backendEnv,
-                    ReadinessPort = 8000,
-                    TimeoutSec = 60
-                },
-                new ServiceConfig
-                {
-                    Name = "api",
-                    Executable = Path.Combine(RuntimePath, "python", "python.exe"),
-                    Args = new List<string> { "-m", "uvicorn", "api.main:app", "--host", "127.0.0.1", "--port", "5055" },
-                    Cwd = backendPath,
-                    Env = backendEnv,
-                    ReadinessPort = 5055,
-                    TimeoutSec = 120
-                },
-                new ServiceConfig
-                {
-                    Name = "worker",
-                    Executable = Path.Combine(RuntimePath, "python", "python.exe"),
-                    Args = new List<string> { "-m", "surreal_commands.cli.worker", "--import-modules", "commands", "--max-tasks", "2" },
-                    Cwd = backendPath,
-                    Env = backendEnv,
-                    ReadinessPort = 0, // Process liveness
-                    TimeoutSec = 30
-                },
-                new ServiceConfig
-                {
-                    Name = "frontend",
-                    Executable = Path.Combine(RuntimePath, "node", "node.exe"),
-                    Args = new List<string> { "server.js" },
-                    Cwd = Path.Combine(RuntimePath, "frontend"),
-                    Env = new Dictionary<string, string>
-                    {
-                        { "PORT", "8502" },
-                        { "HOSTNAME", "127.0.0.1" },
-                        { "INTERNAL_API_URL", "http://127.0.0.1:5055" }
-                    },
-                    ReadinessPort = 8502,
-                    TimeoutSec = 120
-                }
-            };
-
+            var configs = ServiceConfiguration.Create(RuntimePath, datastorePath, credentialEnv, encryptionKey);
             foreach (var cfg in configs)
             {
                 var running = SpawnService(cfg);
@@ -215,13 +160,10 @@ namespace OfficeEquityOpenNotebook
                     _services.Add(running);
                 }
 
-                if (cfg.ReadinessPort > 0)
+                if (cfg.ReadinessPort > 0 &&
+                    !await WaitForPortAsync(cfg.ReadinessPort, TimeSpan.FromSeconds(cfg.TimeoutSec)))
                 {
-                    bool ready = await WaitForPortAsync(cfg.ReadinessPort, TimeSpan.FromSeconds(cfg.TimeoutSec));
-                    if (!ready)
-                    {
-                        throw new InvalidOperationException($"Readiness check failed for service '{cfg.Name}' on port {cfg.ReadinessPort}");
-                    }
+                    throw new InvalidOperationException($"Readiness check failed for service '{cfg.Name}' on port {cfg.ReadinessPort}");
                 }
             }
         }
@@ -251,38 +193,86 @@ namespace OfficeEquityOpenNotebook
             var proc = new Process { StartInfo = psi };
             proc.Start();
 
-            // Apply OS-level Job Object containment
-            JobObjectNative.ApplyProcessContainment(proc);
+            // A child that cannot be contained in the job object would outlive
+            // the app and keep its port bound, so the failure is fatal for the
+            // service being started and the process is torn down rather than
+            // orphaned.
+            try
+            {
+                JobObjectNative.ApplyProcessContainment(proc);
+            }
+            catch
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // The process is already gone; the containment failure is
+                    // the error to report.
+                }
+                throw;
+            }
 
-            StartLogStream(cfg.Name, "out", proc.StandardOutput);
-            StartLogStream(cfg.Name, "err", proc.StandardError);
+            StartLogStream(cfg.Name, proc.StandardOutput, proc.StandardError);
 
             return new RunningService(cfg, proc);
         }
 
-        private void StartLogStream(string serviceName, string stream, StreamReader reader)
+        private void StartLogStream(string serviceName, StreamReader stdout, StreamReader stderr)
         {
-            Task.Run(async () =>
+            _ = Task.Run(async () =>
             {
-                string logFile = Path.Combine(LogDir, $"{serviceName}.log");
-                using var writer = new StreamWriter(logFile, append: true) { AutoFlush = true };
-
-                while (!reader.EndOfStream)
+                try
                 {
-                    string? line = await reader.ReadLineAsync();
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-
-                    var entry = new
+                    string logFile = Path.Combine(LogDir, $"{serviceName}.log");
+                    // A single task consumes both output streams through one
+                    // writer: two independent append handles race on Windows
+                    // and can clobber each other's lines.
+                    using var writer = new StreamWriter(
+                        new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite),
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
                     {
-                        timestamp = DateTime.UtcNow.ToString("o"),
-                        service = serviceName,
-                        stream = stream,
-                        data = line
+                        AutoFlush = true,
                     };
 
-                    string json = JsonSerializer.Serialize(entry);
-                    Console.WriteLine($"[{serviceName}:{stream}] {line}");
-                    await writer.WriteLineAsync(json);
+                    var pending = new Dictionary<Task<string?>, (StreamReader reader, string stream)>
+                    {
+                        [stdout.ReadLineAsync()] = (stdout, "out"),
+                        [stderr.ReadLineAsync()] = (stderr, "err"),
+                    };
+                    while (pending.Count > 0)
+                    {
+                        Task<string?> completed = await Task.WhenAny(pending.Keys.ToList());
+                        (StreamReader reader, string stream) = pending[completed];
+                        pending.Remove(completed);
+                        string? line = await completed;
+                        if (line == null)
+                        {
+                            continue; // that stream reached end-of-output.
+                        }
+                        pending[reader.ReadLineAsync()] = (reader, stream);
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+
+                        var entry = new
+                        {
+                            timestamp = DateTime.UtcNow.ToString("o"),
+                            service = serviceName,
+                            stream = stream,
+                            data = line
+                        };
+
+                        string json = JsonSerializer.Serialize(entry);
+                        Console.WriteLine($"[{serviceName}:{stream}] {line}");
+                        await writer.WriteLineAsync(json);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // The service keeps running without a log file; the failure
+                    // is reported instead of dying inside an unobserved task.
+                    Console.WriteLine($"[ERROR] Log stream {serviceName} failed: {ex.Message}");
                 }
             });
         }

@@ -324,11 +324,9 @@ export function simulateNativeSseStream(
 /**
  * Runs the Native Host Proxy & Static Serving Harness (X19).
  */
-export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {}): NativeProxyCompatibilityResult {
+export function runNativeProxyHarness(): NativeProxyCompatibilityResult {
   const startTime = Date.now();
   const details: NativeProxyResultDetail[] = [];
-  let passedCount = 0;
-  let failedCount = 0;
 
   // 1. Static Asset Serving & SPA Fallback Tests
   const staticCases = [
@@ -353,7 +351,6 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: `STATIC_SERVING_${sc.path.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}`,
       category: 'static-serving',
@@ -386,7 +383,6 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: `PATH_SECURITY_${tc.path.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}`,
       category: 'path-security',
@@ -420,7 +416,6 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: `API_PROXY_${pc.route.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}`,
       category: 'api-proxy',
@@ -454,7 +449,6 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: `UPLOAD_LIMIT_${idx + 1}`,
       category: 'upload-limit',
@@ -487,7 +481,6 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
       errorMsg = err instanceof Error ? err.message : String(err);
     }
 
-    if (passed) passedCount++; else failedCount++;
     details.push({
       id: `SSE_STREAM_${idx + 1}`,
       category: 'sse-streaming',
@@ -497,6 +490,7 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
     });
   }
 
+  const passedCount = details.filter(detail => detail.passed).length;
   const durationMs = Date.now() - startTime;
 
   return {
@@ -511,8 +505,8 @@ export function runNativeProxyHarness(options: { testFailureMode?: boolean } = {
     uploadLimitEnforced: true,
     sseStreamingUnbuffered: true,
     passed: passedCount,
-    failed: failedCount,
-    total: passedCount + failedCount,
+    failed: details.length - passedCount,
+    total: details.length,
     durationMs,
     timestamp: new Date().toISOString(),
     details,

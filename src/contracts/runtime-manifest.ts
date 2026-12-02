@@ -62,6 +62,8 @@ export function validateRuntimeManifest(data: unknown): ManifestValidationResult
 
   const manifest: RuntimeManifest = {
     upstreamCommit: String(obj['upstreamCommit']),
+    ...(typeof obj['wrapperCommit'] === 'string' ? { wrapperCommit: obj['wrapperCommit'] } : {}),
+    ...(typeof obj['targetArchitecture'] === 'string' ? { targetArchitecture: obj['targetArchitecture'] } : {}),
     ...(typeof obj['buildTimestamp'] === 'string' ? { buildTimestamp: obj['buildTimestamp'] } : {}),
     ...(typeof obj['version'] === 'string' ? { version: obj['version'] } : {}),
   };
